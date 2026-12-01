@@ -1,4 +1,5 @@
-import { Box, Typography, IconButton, Divider, useTheme } from "@mui/material";
+import { Box, Typography, IconButton, Divider, Button, useTheme } from "@mui/material";
+import { useNavigate } from "react-router-dom";
 import { tokens } from "../../theme";
 import Header from "../../components/Header";
 import BuildOutlinedIcon from "@mui/icons-material/BuildOutlined";
@@ -9,6 +10,7 @@ import CheckCircleOutlineOutlinedIcon from "@mui/icons-material/CheckCircleOutli
 import DoneAllOutlinedIcon from "@mui/icons-material/DoneAllOutlined";
 import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutlineOutlined";
 import PersonAddOutlinedIcon from "@mui/icons-material/PersonAddOutlined";
+import EventNoteOutlinedIcon from "@mui/icons-material/EventNoteOutlined";
 import { buildTypeConfig, useNotificationsPage } from "./notifications.logic";
 
 /* =========================================================================
@@ -17,6 +19,7 @@ import { buildTypeConfig, useNotificationsPage } from "./notifications.logic";
 
 const NotifItem = ({ n, isUnread, typeConfig, colors, onMarkRead, onDismiss }) => {
   const cfg = typeConfig[n.type];
+  const navigate = useNavigate();
   return (
     <Box
       display="flex" alignItems="flex-start" gap="14px" p="14px 18px"
@@ -49,6 +52,12 @@ const NotifItem = ({ n, isUnread, typeConfig, colors, onMarkRead, onDismiss }) =
         <Typography variant="caption" color={colors.grey[600]} mt="4px" display="block">
           {n.time}
         </Typography>
+        {n.link && (
+          <Button size="small" onClick={() => { if (isUnread) onMarkRead(n.id); navigate(n.link); }}
+            sx={{ mt: "4px", p: 0, minWidth: 0, textTransform: "none", fontSize: "12px", color: colors.blueAccent[300] }}>
+            View task
+          </Button>
+        )}
       </Box>
       <Box display="flex" gap="2px" flexShrink={0} alignItems="center">
         {isUnread && (
@@ -84,6 +93,7 @@ const NotificationsPage = () => {
     supply: <LocalShippingOutlinedIcon fontSize="small" />,
     alert: <WarningAmberOutlinedIcon fontSize="small" />,
     signup: <PersonAddOutlinedIcon fontSize="small" />,
+    schedule: <EventNoteOutlinedIcon fontSize="small" />,
   });
 
   const { unreadCount, unread, read, loading, error, markAllRead, markRead, dismiss } =

@@ -227,6 +227,24 @@ const buildLowStockNotification = (notifications, storeItems = []) => {
   }
 };
 
+// Schedule notifications are stored on the server (one row per person per event),
+// so they come straight from GET /schedules/notifications. `link` opens the task;
+// the server still checks the person may see it.
+const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
+  rows.forEach((n) => {
+    notifications.push({
+      id: `schedule-${n._id}`,
+      type: "schedule",
+      title: n.title,
+      message: n.message,
+      link: n.link || "",
+      time: getTimeAgo(n.createdAt, dateFormat),
+      read: false,
+      createdAt: n.createdAt,
+    });
+  });
+};
+
 const buildSignupNotifications = (notifications, signups = [], dateFormat) => {
   signups.forEach((signup) => {
     const recordId = signup._id ?? signup.id;
@@ -242,7 +260,7 @@ const buildSignupNotifications = (notifications, signups = [], dateFormat) => {
   });
 };
 
-export const generateNotifications = ({ reports = [], maintenances = [], supplies = [], storeItems = [], signups = [] } = {}, dateFormat = "DD/MM/YYYY") => {
+export const generateNotifications = ({ reports = [], maintenances = [], supplies = [], storeItems = [], signups = [], scheduleNotifs = [] } = {}, dateFormat = "DD/MM/YYYY") => {
   const notifications = [];
 
   buildReportNotifications(notifications, reports, dateFormat);
@@ -250,6 +268,7 @@ export const generateNotifications = ({ reports = [], maintenances = [], supplie
   buildSupplyNotifications(notifications, supplies, dateFormat);
   buildLowStockNotification(notifications, storeItems);
   buildSignupNotifications(notifications, signups, dateFormat);
+  buildScheduleNotifications(notifications, scheduleNotifs, dateFormat);
 
   notifications.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   return notifications;
@@ -267,6 +286,7 @@ export const buildTypeConfig = (iconMap) => ({
   supply:      { icon: iconMap.supply, color: "#868dfb", bg: "rgba(134,141,251,0.12)" },
   alert:       { icon: iconMap.alert, color: "#e24b4a", bg: "rgba(226,75,74,0.12)" },
   signup:      { icon: iconMap.signup, color: "#ffa500", bg: "rgba(255,165,0,0.12)" },
+  schedule:    { icon: iconMap.schedule, color: "#4cceac", bg: "rgba(76,206,172,0.12)" },
 });
 
 /* =========================================================================
@@ -278,23 +298,25 @@ export const buildTypeConfig = (iconMap) => ({
    ========================================================================= */
 
 const fetchNotificationSources = async () => {
-  const [reportsRes, maintenanceRes, supplyRes, storeRes, signupsRes] = await Promise.all([
+  const [reportsRes, maintenanceRes, supplyRes, storeRes, signupsRes, scheduleRes] = await Promise.all([
     fetch(`${API_BASE}/reports`, { headers: authHeaders() }),
     fetch(`${API_BASE}/maintenance`, { headers: authHeaders() }),
     fetch(`${API_BASE}/supply`, { headers: authHeaders() }),
     fetch(`${API_BASE}/store`, { headers: authHeaders() }),
     fetch(`${API_BASE}/auth/pending`, { headers: authHeaders() }),
+    fetch(`${API_BASE}/schedules/notifications`, { headers: authHeaders() }),
   ]);
 
-  const [reports, maintenances, supplies, storeItems, signups] = await Promise.all([
+  const [reports, maintenances, supplies, storeItems, signups, scheduleNotifs] = await Promise.all([
     reportsRes.ok ? reportsRes.json() : [],
     maintenanceRes.ok ? maintenanceRes.json() : [],
     supplyRes.ok ? supplyRes.json() : [],
     storeRes.ok ? storeRes.json() : [],
     signupsRes.ok ? signupsRes.json() : [],
+    scheduleRes.ok ? scheduleRes.json() : [],
   ]);
 
-  return { reports, maintenances, supplies, storeItems, signups };
+  return { reports, maintenances, supplies, storeItems, signups, scheduleNotifs };
 };
 
 // Fetches everything, builds the feed, applies this user's notification
