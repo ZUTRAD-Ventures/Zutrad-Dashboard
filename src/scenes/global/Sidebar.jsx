@@ -295,10 +295,8 @@ const Sidebar = ({ currentUser }) => {
           <Item title="Manage Team" to="/users" icon={<PeopleOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Clients" to="/clients-list" icon={<ContactsOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Reports" to="/reports" icon={<ReceiptOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} badgeCount={pendingReportCount} badgeColor="warn" />
-          {/* Schedule — admins/superadmins only; sits between Reports and Supply */}
-          {isAdmin && (
-            <Item title="Schedule" to="/schedule" icon={<EventNoteOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
-          )}
+          {/* Schedule — everyone approved (staff see only their own tasks); sits between Reports and Supply */}
+          <Item title="Schedule" to="/schedule" icon={<EventNoteOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Supply / Invoices" to="/supply" icon={<LocalShippingOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Store" to="/store" icon={<StorefrontOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
 

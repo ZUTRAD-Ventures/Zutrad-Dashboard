@@ -5,14 +5,17 @@
 // Uses the same SheetJS package as the Store import (npm install xlsx), loaded
 // lazily so it only costs bundle size when the import dialog is used.
 // ─────────────────────────────────────────────────────────────────────────────
+// Business-day "today" (same helper the Schedule page uses, FSR-SCH-004).
+import { localDateKey } from "../../utils/businessDate";
+
 
 export const MAX_IMPORT_ROWS = 2000;
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024; // 5 MB
 export const ACCEPTED_EXT = [".xlsx", ".xls", ".csv"];
 
 const TITLE_MIN = 3;
-const TITLE_MAX = 120;
-const DESCRIPTION_MAX = 1000;
+const TITLE_MAX = 100;
+const DESCRIPTION_MAX = 500;
 
 // Accepted header spellings → canonical field. Matching ignores case, spaces,
 // dots, underscores and punctuation ("Due Date" == "due_date").
@@ -36,7 +39,6 @@ const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const text = (v) => String(v ?? "").trim();
 const pad = (n) => String(n).padStart(2, "0");
 
-const localDateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 // Returns "YYYY-MM-DD" only if y/m/d is a real calendar day.
 const buildKey = (y, m, d) => {
@@ -235,7 +237,7 @@ export const downloadScheduleTemplate = async (assignees = []) => {
   const help = XLSX.utils.aoa_to_sheet([
     ["How to fill in the Schedule sheet"],
     ["Required: Title, Assigned To, Due Date. Description is optional."],
-    ["Title must be 3 to 120 characters. Description can be up to 1000 characters."],
+    ["Title must be 3 to 100 characters. Description can be up to 500 characters."],
     ["Assigned To: a person's full name (First Surname, as shown in the app) or their email, as listed on the 'People' sheet."],
     ["Due Date: a real Excel date, or text as YYYY-MM-DD or DD/MM/YYYY. It cannot be in the past."],
     ["Rows with the same Title + person + Due Date as a pending task are flagged as possible duplicates."],

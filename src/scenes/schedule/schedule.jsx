@@ -34,8 +34,8 @@ import DownloadOutlinedIcon from "@mui/icons-material/DownloadOutlined";
 import Header from "../../components/Header";
 import { useDateFormat } from "../settings/dateFormat.logic";
 import {
-  STATUS_TABS, TITLE_MAX, DESCRIPTION_MAX, COMPLETED_RETENTION_DAYS,
-  statusStyles, getTabColor, getDisplayState, isDueToday, fullName,
+  STATUS_TABS, TITLE_MAX, DESCRIPTION_MAX, NOTE_MAX, COMPLETED_RETENTION_DAYS,
+  statusStyles, getTabColor, getDisplayState, isDueToday, isOverdue, isAwaitingApproval, fullName,
   daysUntilRemoval, removalDate, useSchedulePage,
 } from "./schedule.logic";
 
@@ -78,34 +78,33 @@ const SchedulePage = () => {
     importState, importParsing, importing, importProgress, importSummary,
     skipDuplicates, setSkipDuplicates,
     canImport, openImport, closeImport, handleImportFile, confirmImport, handleDownloadTemplate,
-    handleComplete, completingId,
-    confirmDialog, closeConfirmDialog, submitConfirmDialog,
+    handleSubmitCompletion, handleApproveCompletion, handleSendBack, completingId,
+    confirmDialog, closeConfirmDialog, submitConfirmDialog, completionNote, handleNoteChange,
+    corrections, pendingCorrectionFor, canDecideCorrection, handleApproveCorrection, handleRejectCorrection,
+    corrTarget, corrForm, corrError, corrFieldErrors, corrSubmitting, openCorrection, closeCorrection, handleCorrChange, submitCorrection,
     toast, closeToast, errorDialog, closeErrorDialog,
-    canManage,
+    canManage, canReview, myId, now, focusId,
   } = useSchedulePage();
   const { formatDate, formatDateTime } = useDateFormat();
+  const assigneeName = (id) => {
+    const u = assignees.find((x) => x.id === id);
+    return u ? fullName(u) : "";
+  };
 
   const stateIcon = {
     completed: <TaskAltOutlinedIcon sx={{ fontSize: 14 }} />,
     overdue: <WarningAmberOutlinedIcon sx={{ fontSize: 14 }} />,
     pending: <PendingOutlinedIcon sx={{ fontSize: 14 }} />,
+    cancelled: <ErrorOutlineIcon sx={{ fontSize: 14 }} />,
   };
-  const stateLabel = { completed: "Completed", overdue: "Overdue", pending: "Pending" };
+  // Overdue is NOT a state: it is a Pending task past its deadline, shown as an extra chip.
+  const stateLabel = { completed: "Completed", overdue: "Pending", pending: "Pending", cancelled: "Cancelled" };
 
-  // Defensive UI guard — the route is already admin-only (App.js protectAdmin)
-  // and the backend must enforce the same rule (see schedule.logic.jsx §2/§3).
-  if (!canManage) {
-    return (
-      <Box m="20px">
-        <Header title="SCHEDULE" subtitle="Task Assignments & Accountability" />
-        <Alert severity="error">Only administrators and superadmins can access the Schedule page.</Alert>
-      </Box>
-    );
-  }
+  const subtitle = canManage ? "Task Assignments & Accountability" : "Your assigned tasks";
 
   return (
     <Box m="20px">
-      <Header title="SCHEDULE" subtitle="Task Assignments & Accountability" />
+      <Header title="SCHEDULE" subtitle={subtitle} />
 
       {/* STATS BAR */}
       <Stack direction="row" mt="24px" flexWrap="wrap" gap="12px">
@@ -115,79 +114,132 @@ const SchedulePage = () => {
         <StatCard icon={<TaskAltOutlinedIcon />} label="Completed" value={counts.completed} accent={colors.greenAccent[400]} colors={colors} />
       </Stack>
 
-      {/* CREATE FORM (collapsible) */}
-      <Box mt="24px" mb="16px" backgroundColor={colors.primary[400]} borderRadius="6px" overflow="hidden">
-        <Box
-          display="flex" justifyContent="space-between" alignItems="center"
-          p="12px 16px" sx={{ cursor: "pointer" }}
-          onClick={() => (formOpen ? handleCancelForm() : setFormOpen(true))}
-        >
-          <Box display="flex" alignItems="center" gap="8px">
-            <AddOutlinedIcon sx={{ color: colors.greenAccent[400], fontSize: "18px" }} />
-            <Typography color={colors.grey[100]} fontWeight="600" fontSize="14px">Assign New Task</Typography>
+      {/* CREATE FORM (collapsible) — admins and super admins only */}
+      {canManage && (
+        <>
+        <Box mt="24px" mb="16px" backgroundColor={colors.primary[400]} borderRadius="6px" overflow="hidden">
+          <Box
+            display="flex" justifyContent="space-between" alignItems="center"
+            p="12px 16px" sx={{ cursor: "pointer" }}
+            onClick={() => (formOpen ? handleCancelForm() : setFormOpen(true))}
+          >
+            <Box display="flex" alignItems="center" gap="8px">
+              <AddOutlinedIcon sx={{ color: colors.greenAccent[400], fontSize: "18px" }} />
+              <Typography color={colors.grey[100]} fontWeight="600" fontSize="14px">Assign New Task</Typography>
+            </Box>
+            <IconButton size="small" sx={{ color: colors.greenAccent[400] }}>
+              {formOpen ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
+            </IconButton>
           </Box>
-          <IconButton size="small" sx={{ color: colors.greenAccent[400] }}>
-            {formOpen ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
-          </IconButton>
+
+          <Collapse in={formOpen}>
+            <Box
+              p="16px" display="grid" gap="16px"
+              gridTemplateColumns={{ xs: "1fr", sm: "repeat(2, 1fr)" }}
+              borderTop={`1px solid ${colors.primary[300]}`}
+            >
+              <TextField
+                variant="filled" label="Task Title" name="title" value={form.title} onChange={handleChange}
+                fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: TITLE_MAX }}
+                error={!!formError && !form.title.trim()} disabled={submitting}
+              />
+              <TextField
+                variant="filled" label="Description / Instructions (optional)" name="description"
+                value={form.description} onChange={handleChange} multiline rows={3} fullWidth
+                sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: DESCRIPTION_MAX }}
+                disabled={submitting}
+              />
+              <TextField
+                select variant="filled" label="Assigned To" name="assignedTo"
+                value={form.assignedTo} onChange={handleChange} fullWidth
+                error={!!formError && !form.assignedTo} disabled={submitting}
+                helperText={assignees.length === 0 ? "No users could be loaded." : ""}
+              >
+                {assignees.map((u) => (
+                  <MenuItem key={u.id} value={u.id}>
+                    {fullName(u)}{u.role ? ` · ${u.role}` : ""}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                variant="filled" label="Due Date" name="dueDate" type="date"
+                value={form.dueDate} onChange={handleChange} fullWidth
+                InputLabelProps={{ shrink: true }} error={!!formError && !form.dueDate} disabled={submitting}
+              />
+              {formError && (
+                <Box sx={{ gridColumn: { sm: "span 2" } }}>
+                  <Alert severity="error" sx={{ fontSize: "12px", py: "2px" }}>{formError}</Alert>
+                </Box>
+              )}
+              <Box sx={{ gridColumn: { sm: "span 2" } }} display="flex" justifyContent="flex-end" gap="10px">
+                <Button
+                  size="small" variant="outlined" onClick={handleCancelForm} disabled={submitting}
+                  sx={{ borderColor: colors.grey[600], color: colors.grey[300], textTransform: "none" }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="contained" color="secondary" onClick={handleSubmit} disabled={submitting}
+                  startIcon={submitting ? <CircularProgress size={14} color="inherit" /> : null}
+                  sx={{ px: "28px", textTransform: "none" }}
+                >
+                  {submitting ? "Saving…" : "Assign Task"}
+                </Button>
+              </Box>
+            </Box>
+          </Collapse>
         </Box>
 
-        <Collapse in={formOpen}>
-          <Box
-            p="16px" display="grid" gap="16px"
-            gridTemplateColumns={{ xs: "1fr", sm: "repeat(2, 1fr)" }}
-            borderTop={`1px solid ${colors.primary[300]}`}
-          >
-            <TextField
-              variant="filled" label="Task Title" name="title" value={form.title} onChange={handleChange}
-              fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: TITLE_MAX }}
-              error={!!formError && !form.title.trim()} disabled={submitting}
-            />
-            <TextField
-              variant="filled" label="Description / Instructions (optional)" name="description"
-              value={form.description} onChange={handleChange} multiline rows={3} fullWidth
-              sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: DESCRIPTION_MAX }}
-              disabled={submitting}
-            />
-            <TextField
-              select variant="filled" label="Assigned To" name="assignedTo"
-              value={form.assignedTo} onChange={handleChange} fullWidth
-              error={!!formError && !form.assignedTo} disabled={submitting}
-              helperText={assignees.length === 0 ? "No users could be loaded." : ""}
-            >
-              {assignees.map((u) => (
-                <MenuItem key={u.id} value={u.id}>
-                  {fullName(u)}{u.role ? ` · ${u.role}` : ""}
-                </MenuItem>
-              ))}
-            </TextField>
-            <TextField
-              variant="filled" label="Due Date" name="dueDate" type="date"
-              value={form.dueDate} onChange={handleChange} fullWidth
-              InputLabelProps={{ shrink: true }} error={!!formError && !form.dueDate} disabled={submitting}
-            />
-            {formError && (
-              <Box sx={{ gridColumn: { sm: "span 2" } }}>
-                <Alert severity="error" sx={{ fontSize: "12px", py: "2px" }}>{formError}</Alert>
-              </Box>
-            )}
-            <Box sx={{ gridColumn: { sm: "span 2" } }} display="flex" justifyContent="flex-end" gap="10px">
-              <Button
-                size="small" variant="outlined" onClick={handleCancelForm} disabled={submitting}
-                sx={{ borderColor: colors.grey[600], color: colors.grey[300], textTransform: "none" }}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="contained" color="secondary" onClick={handleSubmit} disabled={submitting}
-                startIcon={submitting ? <CircularProgress size={14} color="inherit" /> : null}
-                sx={{ px: "28px", textTransform: "none" }}
-              >
-                {submitting ? "Saving…" : "Assign Task"}
-              </Button>
-            </Box>
-          </Box>
-        </Collapse>
-      </Box>
+        </>
+      )}
+
+      {/* CORRECTIONS WAITING FOR APPROVAL — admins see them; Super Admins (other than the proposer) decide */}
+      {canManage && corrections.length > 0 && (
+        <Box mb="16px" backgroundColor={colors.primary[400]} borderRadius="6px" borderLeft={`4px solid ${colors.blueAccent[400]}`} p="14px 16px">
+          <Typography color={colors.grey[100]} fontWeight="600" fontSize="14px" mb="8px">
+            Corrections awaiting approval ({corrections.length})
+          </Typography>
+          <Stack spacing={1.5} divider={<Divider sx={{ borderColor: colors.primary[300] }} />}>
+            {corrections.map((c) => {
+              const names = { title: "Title", description: "Description", dueDate: "Due date", assignedTo: "Assignee" };
+              const show = (k, v) => (k === "assignedTo" ? (assigneeName(v) || "—") : (v === "" ? "(blank)" : String(v)));
+              return (
+                <Box key={c._id}>
+                  <Typography color={colors.greenAccent[400]} fontWeight="600" fontSize="13px">
+                    {c.schedule?.title ?? "Task"} · {c.kinds?.join(" + ")}
+                  </Typography>
+                  <Typography color={colors.grey[400]} fontSize="12px">
+                    Proposed by {fullName(c.proposedBy)} · Reason: {c.reason}
+                  </Typography>
+                  <Box mt="6px">
+                    {Object.keys(c.after || {}).map((k) => (
+                      <Typography key={k} fontSize="12px" color={colors.grey[200]} sx={{ wordBreak: "break-word" }}>
+                        <b>{names[k] ?? k}:</b> {show(k, c.before?.[k])} → {show(k, c.after[k])}
+                      </Typography>
+                    ))}
+                  </Box>
+                  {canDecideCorrection(c) ? (
+                    <Box display="flex" gap="8px" mt="8px">
+                      <Button size="small" variant="contained" onClick={() => handleApproveCorrection(c)} sx={{ textTransform: "none", fontSize: "12px", backgroundColor: colors.greenAccent[700], "&:hover": { backgroundColor: colors.greenAccent[600] } }}>
+                        Approve
+                      </Button>
+                      <Button size="small" variant="outlined" color="error" onClick={() => handleRejectCorrection(c)} sx={{ textTransform: "none", fontSize: "12px" }}>
+                        Reject
+                      </Button>
+                    </Box>
+                  ) : (
+                    <Typography color={colors.grey[500]} fontSize="11px" mt="6px">
+                      {String(c.proposedBy?._id ?? c.proposedBy) === myId
+                        ? "You proposed this. A different Super Admin must approve it."
+                        : "Waiting for a Super Admin to approve."}
+                    </Typography>
+                  )}
+                </Box>
+              );
+            })}
+          </Stack>
+        </Box>
+      )}
 
       {/* TOOLBAR: tabs + search */}
       <Box display="flex" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap="12px" mb="16px">
@@ -260,13 +312,13 @@ const SchedulePage = () => {
           <Box py="60px" display="flex" flexDirection="column" alignItems="center" backgroundColor={colors.primary[400]} borderRadius="6px">
             <EventNoteOutlinedIcon sx={{ fontSize: 40, color: colors.grey[600] }} />
             <Typography color={colors.grey[500]} fontSize="14px" mt="10px">
-              {visible.length === 0 ? "No tasks have been assigned yet" : "No tasks match your filters"}
+              {visible.length === 0 ? (canManage ? "No tasks have been assigned yet" : "No tasks are assigned to you") : "No tasks match your filters"}
             </Typography>
-            {visible.length === 0 ? (
+            {visible.length === 0 ? (canManage ? (
               <Button size="small" onClick={() => setFormOpen(true)} sx={{ mt: "8px", color: colors.blueAccent[300], fontSize: "12px", textTransform: "none" }}>
                 Assign the first task
               </Button>
-            ) : (
+            ) : null) : (
               <Button size="small" onClick={clearFilters} sx={{ mt: "8px", color: colors.blueAccent[300], fontSize: "12px", textTransform: "none" }}>
                 Clear filters
               </Button>
@@ -274,15 +326,25 @@ const SchedulePage = () => {
           </Box>
         ) : (
           filtered.map((s) => {
-            const state = getDisplayState(s);
-            const ss = statusStyles(state, colors);
-            const done = s.status === "completed";
+            const state = getDisplayState(s, now);
+            const awaiting = isAwaitingApproval(s);
+            const ss = statusStyles(awaiting ? "awaiting" : state, colors);
+            const done = s.status === "completed" || s.status === "cancelled";
             const left = daysUntilRemoval(s);
+            const assigneeId = String(s.assignedTo?._id ?? s.assignedTo?.id ?? s.assignedTo ?? "");
+            const isMine = assigneeId === myId;
+            const proposal = canManage ? pendingCorrectionFor(s.id) : null;
+            const isSubmitter = String(s.submission?.by?._id ?? s.submission?.by ?? "") === myId;
+            const busy = completingId === s.id;
             return (
               <Box
-                key={s.id} backgroundColor={colors.primary[400]} borderRadius="6px"
+                key={s.id} id={`task-${s.id}`} backgroundColor={colors.primary[400]} borderRadius="6px"
                 borderLeft={`4px solid ${ss.border}`} overflow="hidden"
-                sx={{ opacity: done ? 0.85 : 1, transition: "box-shadow 0.15s", "&:hover": { boxShadow: `0 2px 12px ${colors.primary[200]}22` } }}
+                sx={{
+                  opacity: done ? 0.85 : 1, transition: "box-shadow 0.15s",
+                  outline: focusId === s.id ? `2px solid ${colors.blueAccent[400]}` : "none",
+                  "&:hover": { boxShadow: `0 2px 12px ${colors.primary[200]}22` },
+                }}
               >
                 <Box p="16px 20px">
                   {/* header */}
@@ -299,13 +361,32 @@ const SchedulePage = () => {
                         Assigned to {fullName(s.assignedTo)}
                       </Typography>
                     </Box>
-                    <Chip
-                      icon={stateIcon[state]} label={stateLabel[state]} size="small"
-                      sx={{
-                        backgroundColor: ss.bg, color: ss.text, fontWeight: 600, fontSize: "11px",
-                        "& .MuiChip-icon": { color: ss.text },
-                      }}
-                    />
+                    <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap justifyContent="flex-end">
+                      <Chip
+                        icon={stateIcon[state === "overdue" ? "pending" : state]} label={stateLabel[state]} size="small"
+                        sx={{
+                          backgroundColor: statusStyles(state === "overdue" ? "pending" : state, colors).bg,
+                          color: statusStyles(state === "overdue" ? "pending" : state, colors).text,
+                          fontWeight: 600, fontSize: "11px",
+                          "& .MuiChip-icon": { color: statusStyles(state === "overdue" ? "pending" : state, colors).text },
+                        }}
+                      />
+                      {state === "overdue" && (
+                        <Chip
+                          icon={stateIcon.overdue} label="Overdue" size="small"
+                          sx={{ backgroundColor: colors.redAccent[700], color: colors.redAccent[300], fontWeight: 600, fontSize: "11px", "& .MuiChip-icon": { color: colors.redAccent[300] } }}
+                        />
+                      )}
+                      {s.status === "pending" && isDueToday(s, now) && (
+                        <Chip label="Due today" size="small" sx={{ backgroundColor: colors.blueAccent[700], color: colors.blueAccent[200], fontWeight: 600, fontSize: "11px" }} />
+                      )}
+                      {awaiting && (
+                        <Chip label="Awaiting approval" size="small" sx={{ backgroundColor: colors.blueAccent[800] ?? colors.blueAccent[700], color: colors.blueAccent[100], fontWeight: 600, fontSize: "11px" }} />
+                      )}
+                      {proposal && (
+                        <Chip label="Correction pending" size="small" variant="outlined" sx={{ color: colors.grey[300], borderColor: colors.grey[600], fontSize: "11px" }} />
+                      )}
+                    </Stack>
                   </Box>
 
                   <Divider sx={{ borderColor: colors.primary[300], mb: "10px" }} />
@@ -319,10 +400,9 @@ const SchedulePage = () => {
                   {/* detail grid */}
                   <Box display="grid" gap="12px" mb={done ? "0" : "12px"} gridTemplateColumns={{ xs: "repeat(2, 1fr)", md: "repeat(4, 1fr)" }}>
                     <Meta label="Due" colors={colors}>
-                      <Box component="span" color={state === "overdue" ? colors.redAccent[300] : "inherit"}>
+                      <Box component="span" color={isOverdue(s, now) ? colors.redAccent[300] : "inherit"}>
                         {formatDate(s.dueDate)}
                         {state === "overdue" && " · overdue"}
-                        {!done && isDueToday(s) && " · today"}
                       </Box>
                     </Meta>
                     <Meta label="Created by" colors={colors}>
@@ -331,10 +411,23 @@ const SchedulePage = () => {
                         {formatDate(s.createdAt)}
                       </Typography>
                     </Meta>
-                    {done && (
+                    {s.status === "completed" && (
                       <>
-                        <Meta label="Completed by" colors={colors}>{fullName(s.completedBy)}</Meta>
+                        {s.submission?.by && (
+                          <Meta label="Submitted by" colors={colors}>
+                            {fullName(s.submission.by)}
+                            <Typography component="span" display="block" fontSize="11px" color={colors.grey[500]}>{formatDateTime(s.submission.at)}</Typography>
+                          </Meta>
+                        )}
+                        <Meta label="Approved by" colors={colors}>{fullName(s.completedBy)}</Meta>
                         <Meta label="Completed on" colors={colors}>{formatDateTime(s.completedAt)}</Meta>
+                        {s.completionNote && (
+                          <Box sx={{ gridColumn: "1 / -1" }}>
+                            <Meta label="Completion note" colors={colors}>
+                              <Box component="span" sx={{ whiteSpace: "pre-wrap" }}>{s.completionNote}</Box>
+                            </Meta>
+                          </Box>
+                        )}
                       </>
                     )}
                   </Box>
@@ -345,20 +438,43 @@ const SchedulePage = () => {
                     </Typography>
                   )}
 
-                  {!done && (
-                    <Button
-                      size="small" variant="contained"
-                      disabled={completingId === s.id}
-                      startIcon={completingId === s.id ? <CircularProgress size={14} color="inherit" /> : <CheckCircleOutlineIcon />}
-                      onClick={() => handleComplete(s.id)}
-                      sx={{
-                        backgroundColor: colors.greenAccent[700], color: colors.greenAccent[100],
-                        textTransform: "none", fontSize: "12px",
-                        "&:hover": { backgroundColor: colors.greenAccent[600] },
-                      }}
-                    >
-                      Mark as Completed
-                    </Button>
+                  {s.status === "pending" && (
+                    <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                      {/* the assignee submits; it is not Completed until a reviewer approves */}
+                      {isMine && !awaiting && (
+                        <Button
+                          size="small" variant="contained" disabled={busy}
+                          startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <CheckCircleOutlineIcon />}
+                          onClick={() => handleSubmitCompletion(s.id)}
+                          sx={{ backgroundColor: colors.greenAccent[700], color: colors.greenAccent[100], textTransform: "none", fontSize: "12px", "&:hover": { backgroundColor: colors.greenAccent[600] } }}
+                        >
+                          Submit as completed
+                        </Button>
+                      )}
+                      {awaiting && (
+                        <Typography color={colors.grey[400]} fontSize="12px">
+                          Submitted by {fullName(s.submission?.by)} {formatDateTime(s.submission?.at)}
+                          {s.submission?.note ? ` · "${s.submission.note}"` : ""}
+                        </Typography>
+                      )}
+                      {awaiting && canReview && !isSubmitter && (
+                        <>
+                          <Button size="small" variant="contained" disabled={busy} onClick={() => handleApproveCompletion(s.id)}
+                            sx={{ backgroundColor: colors.greenAccent[700], color: colors.greenAccent[100], textTransform: "none", fontSize: "12px", "&:hover": { backgroundColor: colors.greenAccent[600] } }}>
+                            Approve completion
+                          </Button>
+                          <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={() => handleSendBack(s.id)} sx={{ textTransform: "none", fontSize: "12px" }}>
+                            Send back
+                          </Button>
+                        </>
+                      )}
+                      {canManage && !proposal && (
+                        <Button size="small" variant="outlined" onClick={() => openCorrection(s)}
+                          sx={{ borderColor: colors.grey[600], color: colors.grey[300], textTransform: "none", fontSize: "12px" }}>
+                          Edit / Reassign
+                        </Button>
+                      )}
+                    </Stack>
                   )}
                 </Box>
               </Box>
@@ -563,32 +679,84 @@ const SchedulePage = () => {
         </DialogActions>
       </Dialog>
 
-      {/* CONFIRM COMPLETE */}
-      <Dialog open={confirmDialog.open} onClose={closeConfirmDialog} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px" }}>
+      {/* EDIT / REASSIGN A PENDING TASK — sent for approval by a different Super Admin */}
+      <Dialog open={!!corrTarget} onClose={closeCorrection} maxWidth="sm" fullWidth PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
+        <DialogTitle sx={{ fontSize: "15px", fontWeight: 700 }}>Edit / Reassign task</DialogTitle>
+        <DialogContent>
+          <Typography color={colors.grey[400]} fontSize="12px" mb="14px">
+            The task stays as it is until a different Super Admin approves this change. The affected assignee(s) are notified once it is applied.
+          </Typography>
+          <Box display="grid" gap="14px" gridTemplateColumns={{ xs: "1fr", sm: "repeat(2, 1fr)" }}>
+            <TextField variant="filled" label="Task Title" name="title" value={corrForm.title} onChange={handleCorrChange}
+              fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: TITLE_MAX }} disabled={corrSubmitting}
+              error={!!corrFieldErrors.title} helperText={corrFieldErrors.title || ""} />
+            <TextField variant="filled" label="Description" name="description" value={corrForm.description} onChange={handleCorrChange}
+              multiline rows={3} fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: DESCRIPTION_MAX }} disabled={corrSubmitting}
+              error={!!corrFieldErrors.description} helperText={corrFieldErrors.description || ""} />
+            <TextField select variant="filled" label="Assigned To" name="assignedTo" value={corrForm.assignedTo} onChange={handleCorrChange} fullWidth disabled={corrSubmitting}
+              error={!!corrFieldErrors.assignedTo} helperText={corrFieldErrors.assignedTo || "Picking a different person reassigns the task."}>
+              {assignees.map((u) => (
+                <MenuItem key={u.id} value={u.id}>{fullName(u)}{u.role ? ` · ${u.role}` : ""}</MenuItem>
+              ))}
+            </TextField>
+            <TextField variant="filled" label="Due Date" name="dueDate" type="date" value={corrForm.dueDate} onChange={handleCorrChange}
+              fullWidth InputLabelProps={{ shrink: true }} disabled={corrSubmitting}
+              error={!!corrFieldErrors.dueDate} helperText={corrFieldErrors.dueDate || ""} />
+            <TextField variant="filled" label="Reason for this change (required)" name="reason" value={corrForm.reason} onChange={handleCorrChange}
+              multiline rows={2} fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: NOTE_MAX }}
+              error={!!corrFieldErrors.reason}
+              helperText={corrFieldErrors.reason || `3–${NOTE_MAX} characters · ${corrForm.reason.length}/${NOTE_MAX}`} disabled={corrSubmitting} />
+            {corrError && (
+              <Box sx={{ gridColumn: { sm: "span 2" } }}>
+                <Alert severity="error" sx={{ fontSize: "12px", py: "2px" }}>{corrError}</Alert>
+              </Box>
+            )}
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ px: "24px", pb: "16px", gap: "8px" }}>
+          <Button onClick={closeCorrection} size="small" disabled={corrSubmitting} sx={{ color: colors.grey[300], textTransform: "none" }}>Cancel</Button>
+          <Button onClick={submitCorrection} variant="contained" color="secondary" size="small" disabled={corrSubmitting} sx={{ textTransform: "none", px: "20px" }}
+            startIcon={corrSubmitting ? <CircularProgress size={14} color="inherit" /> : null}>
+            {corrSubmitting ? "Sending…" : "Send for approval"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* CONFIRM (submit / approve / send back / correction decisions) */}
+      <Dialog open={confirmDialog.open} onClose={closeConfirmDialog} maxWidth="xs" fullWidth PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
+        <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "15px", fontWeight: 700 }}>
           <CheckCircleOutlineIcon sx={{ color: colors.greenAccent[400] }} />
           {confirmDialog.title}
         </DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ color: colors.grey[300] }}>{confirmDialog.message}</DialogContentText>
+          {confirmDialog.noteLabel && (
+            <TextField
+              variant="filled" label={confirmDialog.noteLabel} value={completionNote}
+              onChange={handleNoteChange} multiline rows={3} fullWidth sx={{ mt: "14px" }}
+              InputLabelProps={{ sx: { color: colors.grey[300] } }}
+              inputProps={{ maxLength: NOTE_MAX }}
+              helperText={`${completionNote.length}/${NOTE_MAX}`}
+            />
+          )}
         </DialogContent>
-        <DialogActions>
-          <Button onClick={closeConfirmDialog} size="small">Cancel</Button>
-          <Button onClick={submitConfirmDialog} variant="contained" color="success" size="small">Mark Completed</Button>
+        <DialogActions sx={{ px: "24px", pb: "16px", gap: "8px" }}>
+          <Button onClick={closeConfirmDialog} size="small" sx={{ color: colors.grey[300], textTransform: "none" }}>Cancel</Button>
+          <Button onClick={submitConfirmDialog} variant="contained" color={confirmDialog.color || "success"} size="small" sx={{ textTransform: "none", px: "20px" }}>{confirmDialog.confirmLabel || "Confirm"}</Button>
         </DialogActions>
       </Dialog>
 
       {/* ACCESS DENIED / ERROR */}
-      <Dialog open={errorDialog.open} onClose={closeErrorDialog} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px" }}>
+      <Dialog open={errorDialog.open} onClose={closeErrorDialog} maxWidth="xs" fullWidth PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
+        <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "15px", fontWeight: 700 }}>
           <ErrorOutlineIcon sx={{ color: colors.redAccent[400] }} />
           {errorDialog.title}
         </DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ color: colors.grey[300] }}>{errorDialog.message}</DialogContentText>
         </DialogContent>
-        <DialogActions>
-          <Button onClick={closeErrorDialog} variant="contained" color="error" size="small">OK</Button>
+        <DialogActions sx={{ px: "24px", pb: "16px", gap: "8px" }}>
+          <Button onClick={closeErrorDialog} variant="contained" color="error" size="small" sx={{ textTransform: "none", px: "20px" }}>OK</Button>
         </DialogActions>
       </Dialog>
 
