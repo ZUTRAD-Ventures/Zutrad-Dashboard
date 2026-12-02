@@ -42,8 +42,16 @@ const describeError = async (res) => {
 // "administrator" is included here only for the super admin view, where it's
 // used as a stand-in for "grant the administrator role" inside the same
 // permission picker — see AVAILABLE_PAGES_SUPER below.
-export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports"];
-export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "administrator"];
+// "reports" opens the Reports page; "reportSubmit" is the separate permission
+// to submit reports. Keep in sync with ALL_PAGES in the backend routes/auth.js.
+export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports", "reportSubmit"];
+// "reportExport" lets staff export their own reports to CSV (FSR-REP-011). Only a
+// Super Admin can grant it, so it is offered in the Super Admin picker only.
+export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "reportExport", "administrator"];
+
+// Friendly names for the permission pickers (falls back to the raw key).
+export const PAGE_LABELS = { reports: "reports", reportSubmit: "report submission", reportExport: "report export" };
+export const pageLabel = (page) => PAGE_LABELS[page] ?? page;
 
 // Roles a super admin can demote an administrator into. Kept separate from
 // ALLOWED_SIGNUP_ROLES on the backend conceptually, but currently the same
@@ -502,6 +510,7 @@ export const useAdminPage = () => {
 
   const selectedRemoveUser = nonAdminUsers.find((u) => u.id === removeUserId);
   const removablePages = (selectedRemoveUser?.permissions || []).filter((p) => {
+    if (p === "reportExport") return false; // only a Super Admin can change it
     if (selectedRemoveUser?.role === "receptionist" && p === "maintenance") return false;
     return true;
   });

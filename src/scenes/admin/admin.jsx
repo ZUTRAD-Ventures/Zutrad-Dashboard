@@ -27,7 +27,7 @@ import BlockOutlinedIcon from "@mui/icons-material/BlockOutlined";
 import AccessTimeOutlinedIcon from "@mui/icons-material/AccessTimeOutlined";
 import InboxOutlinedIcon from "@mui/icons-material/InboxOutlined";
 
-import { useAdminPage as useAdminPageLogic } from "../global/management.logic";
+import { useAdminPage as useAdminPageLogic, pageLabel } from "../global/management.logic";
 import ClientImportDialog from "../global/clientImportDialog";
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -326,7 +326,7 @@ const AdminPage = () => {
                   "& .MuiInputBase-input": { color: colors.grey[100] },
                 }}>
                 {assignablePages.map((p) => (
-                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{p}</MenuItem>
+                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{pageLabel(p)}</MenuItem>
                 ))}
               </TextField>
               <Button variant="contained" color="secondary" onClick={handleAssignRole}
@@ -386,7 +386,7 @@ const AdminPage = () => {
                   "& .MuiInputBase-input": { color: colors.grey[100] },
                 }}>
                 {removablePages.map((p) => (
-                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{p}</MenuItem>
+                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{pageLabel(p)}</MenuItem>
                 ))}
               </TextField>
               <Button variant="outlined" onClick={handleRemoveRole}

@@ -21,6 +21,7 @@ import ExpandLessOutlinedIcon from "@mui/icons-material/ExpandLessOutlined";
 import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
 import { tokens } from "../../theme";
 import { EVENTS, subscribe } from "../../utils/eventbus";
+import { hasPermission } from "../../utils/auth";
 
 const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
@@ -294,9 +295,14 @@ const Sidebar = ({ currentUser }) => {
           <SectionLabel label="Operations" isCollapsed={isCollapsed} colors={colors} />
           <Item title="Manage Team" to="/users" icon={<PeopleOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Clients" to="/clients-list" icon={<ContactsOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
-          <Item title="Reports" to="/reports" icon={<ReceiptOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} badgeCount={pendingReportCount} badgeColor="warn" />
-          {/* Schedule — everyone approved (staff see only their own tasks); sits between Reports and Supply */}
-          <Item title="Schedule" to="/schedule" icon={<EventNoteOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
+          {/* Reports — only for users with the explicit "reports" page permission */}
+          {hasPermission("reports") && (
+            <Item title="Reports" to="/reports" icon={<ReceiptOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} badgeCount={pendingReportCount} badgeColor="warn" />
+          )}
+          {/* Schedule — admins/superadmins only; sits between Reports and Supply */}
+          {isAdmin && (
+            <Item title="Schedule" to="/schedule" icon={<EventNoteOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
+          )}
           <Item title="Supply / Invoices" to="/supply" icon={<LocalShippingOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Store" to="/store" icon={<StorefrontOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
 
