@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
-import { getToken, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
+import { useSearchParams } from "react-router-dom";
+import { getToken, getCurrentUser, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { parseScheduleFile, downloadScheduleTemplate } from "./schedule.excel";
+import { localDateKey, setBusinessTimezone } from "../../utils/businessDate";
 
 const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
@@ -8,7 +10,12 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
    ██████  BACKEND INTEGRATION GUIDE — SCHEDULE PAGE  ██████
 
    STATUS: CONNECTED TO THE BACKEND (routes/schedule.js, models/Schedule.js).
-   This file calls the endpoints below exactly as documented.
+   NOTE: this guide is the ORIGINAL contract. Where it conflicts with the
+   Schedule FSR (SCH-001…012), the FSR wins. Changes since: completion is now
+   submit → approve (PATCH /:id/submit-completion, /approve-completion,
+   /reject-completion; there is no direct /complete), staff can read their own
+   tasks, and Pending tasks are corrected via /:id/corrections (needs approval
+   by a different Super Admin). Limits are title 3–100, text 500.
 
    ─────────────────────────────────────────────────────────────────────────
    1. DATABASE — new collection/table: `schedules`
@@ -126,14 +133,21 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 export const COMPLETED_RETENTION_DAYS = 21;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export const STATUS_TABS = ["all", "pending", "overdue", "completed"];
+// FSR-SCH-006: stored states are Pending, Completed and Cancelled. "Overdue" is a
+// filter over Pending tasks (derived from the deadline), not a state of its own.
+export const STATUS_TABS = ["all", "pending", "overdue", "completed", "cancelled"];
 
 // Rows per request when bulk-importing (backend accepts up to 200 per call).
 const IMPORT_CHUNK = 200;
 
-const TITLE_MAX = 120;
-const DESCRIPTION_MAX = 1000;
-export { TITLE_MAX, DESCRIPTION_MAX };
+// FSR-SCH-002: title 3–100 characters after trimming; description and the
+// completion note are limited to 500. The server enforces the same limits.
+const TITLE_MIN = 3;
+const REASON_MIN = 3;
+const TITLE_MAX = 100;
+const DESCRIPTION_MAX = 500;
+const NOTE_MAX = 500;
+export { TITLE_MIN, TITLE_MAX, DESCRIPTION_MAX, NOTE_MAX, REASON_MIN };
 
 const authHeaders = () => ({
   "Content-Type": "application/json",
@@ -150,22 +164,24 @@ const normalizeUser = (u) => ({ ...u, id: u._id ?? u.id });
 
 export const fullName = (u) => (u ? `${u.firstName ?? ""} ${u.surname ?? ""}`.trim() || "—" : "—");
 
-// Local-calendar "YYYY-MM-DD" for a date (used for "today" comparisons).
-const localDateKey = (d) => {
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-};
-
-// Due dates are sent as noon-UTC (see handleSubmit) so the calendar day is
-// the same in every timezone from UTC-12 to UTC+11. We therefore read the due
-// date's day in UTC, and compare it with today's LOCAL day.
+// Due dates are stored as noon-UTC of the chosen calendar day, so the day reads
+// the same everywhere. We read the due date's day in UTC and compare it with
+// today's BUSINESS day. The deadline is the end of that due day.
 const dueKey = (dueDate) => {
   const d = new Date(dueDate);
   return isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
 };
 
-export const isOverdue = (s, now = new Date()) =>
-  s.status === "pending" && !!dueKey(s.dueDate) && dueKey(s.dueDate) < localDateKey(now);
+// FSR-SCH-006: Overdue = Pending AND past the deadline (end of the due day in
+// the business timezone). Never stored; recomputed from the clock every time.
+export const isOverdue = (s, now = new Date()) => {
+  if (s.status !== "pending") return false;
+  if (s.deadlineAt) return now.getTime() > new Date(s.deadlineAt).getTime();
+  return !!dueKey(s.dueDate) && dueKey(s.dueDate) < localDateKey(now);
+};
+
+// FSR-SCH-010: the assignee submitted completion; still Pending until approved.
+export const isAwaitingApproval = (s) => s.status === "pending" && !!s.awaitingApproval;
 
 export const isDueToday = (s, now = new Date()) =>
   s.status === "pending" && dueKey(s.dueDate) === localDateKey(now);
@@ -184,33 +200,41 @@ export const daysUntilRemoval = (s, now = new Date()) => {
 // Defence-in-depth only — the BACKEND must already exclude these rows.
 // Pending always shown; completed shown until completedAt + 21 days.
 export const isVisible = (s, now = new Date()) => {
-  if (s.status !== "completed") return true;
-  const r = removalDate(s);
-  return !r || r.getTime() > now.getTime();
+  if (s.status === "pending") return true;
+  const from = s.status === "cancelled" ? s.cancelledAt : s.completedAt;
+  if (!from) return true;
+  return new Date(from).getTime() + COMPLETED_RETENTION_DAYS * DAY_MS > now.getTime();
 };
 
 // Colours keyed by display state, mirroring statusStyles in reports.logic.
 export const statusStyles = (state, colors) => {
   if (state === "completed") return { bg: colors.greenAccent[700], text: colors.greenAccent[300], border: colors.greenAccent[600] };
+  if (state === "cancelled") return { bg: colors.grey[800], text: colors.grey[300], border: colors.grey[600] };
+  if (state === "awaiting") return { bg: colors.blueAccent[700], text: colors.blueAccent[200], border: colors.blueAccent[400] };
   if (state === "overdue") return { bg: colors.redAccent[700], text: colors.redAccent[300], border: colors.redAccent[500] };
   return { bg: colors.blueAccent[700], text: colors.blueAccent[200], border: colors.blueAccent[500] };
 };
 
-export const getDisplayState = (s) => (s.status === "completed" ? "completed" : isOverdue(s) ? "overdue" : "pending");
+export const getDisplayState = (s, now = new Date()) =>
+  s.status === "completed" ? "completed"
+  : s.status === "cancelled" ? "cancelled"
+  : isOverdue(s, now) ? "overdue"
+  : "pending";
 
 export const getTabColor = (tab, colors) => {
   if (tab === "pending") return colors.blueAccent[400];
   if (tab === "overdue") return colors.redAccent[400];
   if (tab === "completed") return colors.greenAccent[400];
+  if (tab === "cancelled") return colors.grey[400];
   return colors.grey[300];
 };
 
 // Pending first (soonest due first), then completed (most recent first).
 const sortSchedules = (list) =>
   [...list].sort((a, b) => {
-    if (a.status !== b.status) return a.status === "pending" ? -1 : 1;
+    if (a.status !== b.status) return a.status === "pending" ? -1 : b.status === "pending" ? 1 : a.status === "completed" ? -1 : 1;
     if (a.status === "pending") return new Date(a.dueDate) - new Date(b.dueDate);
-    return new Date(b.completedAt) - new Date(a.completedAt);
+    return new Date(b.completedAt ?? b.cancelledAt ?? 0) - new Date(a.completedAt ?? a.cancelledAt ?? 0);
   });
 
 /* =========================================================================
@@ -223,6 +247,7 @@ const apiFetch = async (path, options = {}) => {
   if (!res.ok) {
     const err = new Error(data.message || `Request failed (HTTP ${res.status}).`);
     err.status = res.status;
+    err.errors = data.errors || null; // field-level messages, when the server sends them
     throw err;
   }
   return data;
@@ -233,7 +258,10 @@ const api = {
     return apiFetch("/schedules"); // GET /schedules — see guide §2
   },
   assignees() {
-    return apiFetch("/auth/users"); // existing endpoint — see guide §2
+    return apiFetch("/schedules/assignees"); // approved + active people only (FSR-SCH-003)
+  },
+  config() {
+    return apiFetch("/schedules/config"); // business timezone + today (FSR-SCH-004)
   },
   create(payload) {
     // POST /schedules { title, description, assignedTo, dueDate } — guide §2
@@ -243,9 +271,31 @@ const api = {
     // POST /schedules/bulk { items: [{ title, description, assignedTo, dueDate }] }
     return apiFetch("/schedules/bulk", { method: "POST", body: JSON.stringify({ items }) });
   },
-  complete(id) {
-    // PATCH /schedules/:id/complete — server stamps completedAt/completedBy (guide §2)
-    return apiFetch(`/schedules/${id}/complete`, { method: "PATCH" });
+  get(id) {
+    return apiFetch(`/schedules/${id}`); // 403 if it is someone else's task (FSR-SCH-008)
+  },
+  submitCompletion(id, note) {
+    // The assignee submits; the task stays Pending until a reviewer approves (FSR-SCH-010).
+    return apiFetch(`/schedules/${id}/submit-completion`, { method: "PATCH", body: JSON.stringify({ note: note || "" }) });
+  },
+  approveCompletion(id) {
+    // Reviewer approves; only the first approval succeeds, later ones get 409 (FSR-SCH-012).
+    return apiFetch(`/schedules/${id}/approve-completion`, { method: "PATCH", body: JSON.stringify({}) });
+  },
+  rejectCompletion(id, reason) {
+    return apiFetch(`/schedules/${id}/reject-completion`, { method: "PATCH", body: JSON.stringify({ reason: reason || "" }) });
+  },
+  corrections() {
+    return apiFetch("/schedules/corrections?status=proposed");
+  },
+  proposeCorrection(id, payload) {
+    return apiFetch(`/schedules/${id}/corrections`, { method: "POST", body: JSON.stringify(payload) });
+  },
+  approveCorrection(id, cid) {
+    return apiFetch(`/schedules/${id}/corrections/${cid}/approve`, { method: "PATCH", body: JSON.stringify({}) });
+  },
+  rejectCorrection(id, cid, note) {
+    return apiFetch(`/schedules/${id}/corrections/${cid}/reject`, { method: "PATCH", body: JSON.stringify({ note: note || "" }) });
   },
 };
 
@@ -256,15 +306,30 @@ const api = {
 const EMPTY_FORM = { title: "", description: "", assignedTo: "", dueDate: "" };
 
 export const useSchedulePage = () => {
-  // ── permission flag ────────────────────────────────────────────────────────
-  // Frontend gate only (UX + defence in depth). The route is also wrapped in
-  // protectAdmin (App.js). The REAL enforcement must be the role guard on the
-  // backend /schedules routes (see guide §2/§3).
+  // ── permission flags ───────────────────────────────────────────────────────
+  // UI only. The backend enforces all of this: admins see every task, everyone
+  // else only their own (FSR-SCH-008); only admins create/correct tasks.
   const canManage = isAdminOrSuper();
   const canImport = isSuperAdmin(); // Excel import: superadmin only
+  const isSuper = isSuperAdmin();
+  const me = getCurrentUser();
+  const myId = String(me?.id ?? me?._id ?? "");
+  const [canReview, setCanReview] = useState(false); // Super Admins only (from the server)
+  const [searchParams] = useSearchParams();
+  const taskParam = searchParams.get("task"); // link from a notification
+  const [focusId, setFocusId] = useState(null);
+
+  // FSR-SCH-007: re-check the clock every 30s so "Due today" and "Overdue"
+  // update by themselves, including at midnight in the business timezone.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const [schedules, setSchedules] = useState([]);
   const [assignees, setAssignees] = useState([]);
+  const [corrections, setCorrections] = useState([]); // proposed, not yet decided (admins)
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -281,9 +346,18 @@ export const useSchedulePage = () => {
   const closeErrorDialog = () => setErrorDialog({ open: false, title: "", message: "" });
   const showErrorDialog = (title, message) => setErrorDialog({ open: true, title, message });
 
-  const [confirmDialog, setConfirmDialog] = useState({ open: false, title: "", message: "" });
+  // noteLabel: when set, the dialog shows a text box (the completion note, or a reason).
+  const EMPTY_CONFIRM = { open: false, title: "", message: "", noteLabel: "", confirmLabel: "Confirm", color: "success" };
+  const [confirmDialog, setConfirmDialog] = useState(EMPTY_CONFIRM);
   const confirmDialogAction = useRef(null);
   const [completingId, setCompletingId] = useState(null);
+  const [completionNote, setCompletionNote] = useState("");
+  const completionNoteRef = useRef("");
+  const handleNoteChange = (e) => {
+    const v = e.target.value.slice(0, NOTE_MAX);
+    completionNoteRef.current = v;
+    setCompletionNote(v);
+  };
 
   const showToast = (message, severity = "success") => setToast({ open: true, message, severity });
   const closeToast = () => setToast((t) => ({ ...t, open: false }));
@@ -296,34 +370,55 @@ export const useSchedulePage = () => {
     setLoading(true);
     setLoadError("");
     try {
-      const [list, users] = await Promise.all([
+      const [list, users, cfg, proposed] = await Promise.all([
         api.list(),
-        // Assignee list failing must not block viewing schedules.
-        api.assignees().catch(() => []),
+        // Assignee list failing must not block viewing schedules. Admins only.
+        canManage ? api.assignees().catch(() => []) : Promise.resolve([]),
+        api.config().catch(() => null),
+        canManage ? api.corrections().catch(() => []) : Promise.resolve([]),
       ]);
+      if (cfg?.timezone) setBusinessTimezone(cfg.timezone);
+      setCanReview(!!cfg?.canReview);
       setSchedules(list.map(normalizeSchedule));
       setAssignees(users.map(normalizeUser));
+      setCorrections(proposed);
     } catch (err) {
       setLoadError(err.message || "Failed to load schedules.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManage]);
 
   useEffect(() => {
-    if (canManage) fetchSchedules();
-    else setLoading(false);
-  }, [canManage, fetchSchedules]);
+    fetchSchedules();
+  }, [fetchSchedules]);
+
+  // Open the task a notification linked to. The server decides if the person may
+  // see it: someone else's task comes back 403 and nothing is shown.
+  useEffect(() => {
+    if (loading || !taskParam) return;
+    const known = schedules.find((s) => s.id === taskParam);
+    const reveal = () => {
+      setFocusId(taskParam);
+      setTimeout(() => document.getElementById(`task-${taskParam}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+    };
+    if (known) { reveal(); return; }
+    api.get(taskParam)
+      .then((t) => { setSchedules((prev) => [normalizeSchedule(t), ...prev.filter((s) => s.id !== taskParam)]); reveal(); })
+      .catch((err) => showErrorDialog(err.status === 403 ? "Access Denied" : "Task unavailable", err.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, taskParam]);
 
   // ── derived data ───────────────────────────────────────────────────────────
-  const visible = useMemo(() => sortSchedules(schedules.filter((s) => isVisible(s))), [schedules]);
+  const visible = useMemo(() => sortSchedules(schedules.filter((s) => isVisible(s, now))), [schedules, now]);
 
   const counts = useMemo(() => ({
     all: visible.length,
-    pending: visible.filter((s) => s.status === "pending").length,
-    overdue: visible.filter((s) => isOverdue(s)).length,
+    pending: visible.filter((s) => s.status === "pending").length, // includes overdue (a subset of pending)
+    overdue: visible.filter((s) => isOverdue(s, now)).length,
     completed: visible.filter((s) => s.status === "completed").length,
-  }), [visible]);
+    cancelled: visible.filter((s) => s.status === "cancelled").length,
+  }), [visible, now]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -336,10 +431,10 @@ export const useSchedulePage = () => {
         fullName(s.createdBy).toLowerCase().includes(q);
       const matchTab =
         activeTab === "all" ||
-        (activeTab === "overdue" ? isOverdue(s) : s.status === activeTab);
+        (activeTab === "overdue" ? isOverdue(s, now) : s.status === activeTab);
       return matchSearch && matchTab;
     });
-  }, [visible, search, activeTab]);
+  }, [visible, search, activeTab, now]);
 
   const clearFilters = () => { setSearch(""); setActiveTab("all"); };
 
@@ -357,8 +452,10 @@ export const useSchedulePage = () => {
 
     const title = form.title.trim();
     const description = form.description.trim();
-    if (!title) { setFormError("Task title is required."); return; }
-    if (title.length > TITLE_MAX) { setFormError(`Title must be ${TITLE_MAX} characters or fewer.`); return; }
+    if (title.length < TITLE_MIN || title.length > TITLE_MAX) {
+      setFormError(`Title must be ${TITLE_MIN} to ${TITLE_MAX} characters.`);
+      return;
+    }
     if (description.length > DESCRIPTION_MAX) { setFormError(`Description must be ${DESCRIPTION_MAX} characters or fewer.`); return; }
     if (!form.assignedTo) { setFormError("Please choose who this task is assigned to."); return; }
     if (!form.dueDate) { setFormError("Due date is required."); return; }
@@ -370,8 +467,8 @@ export const useSchedulePage = () => {
         title,
         description,
         assignedTo: form.assignedTo,
-        // Noon UTC keeps the calendar day stable across timezones.
-        dueDate: `${form.dueDate}T12:00:00.000Z`,
+        // Plain calendar day; the server judges it in the business timezone.
+        dueDate: form.dueDate,
       });
       setSchedules((prev) => [normalizeSchedule(created), ...prev]);
       resetForm();
@@ -438,8 +535,7 @@ export const useSchedulePage = () => {
         title: data.title,
         description: data.description,
         assignedTo: data.assignedTo,
-        // Noon UTC keeps the calendar day stable across timezones.
-        dueDate: `${data.dueDate}T12:00:00.000Z`,
+        dueDate: data.dueDate, // plain calendar day (YYYY-MM-DD)
       }));
     if (entries.length === 0) return;
 
@@ -478,32 +574,88 @@ export const useSchedulePage = () => {
     }
   };
 
-  // ── mark complete (confirm first — it cannot be undone) ───────────────────
-  const handleComplete = (id) => {
-    if (!canManage) { denyAccess("mark schedules as completed"); return; }
+  // ── completion: submit → approve / send back ──────────────────────────────
+  // FSR-SCH-010: the assignee SUBMITS completion (optional note). The task stays
+  // Pending, shows "Awaiting approval", and a reviewer decides. Nothing here marks
+  // a task Completed except the reviewer's approval (FSR-SCH-012: first one wins).
+  const openConfirm = (cfg, action) => {
+    completionNoteRef.current = "";
+    setCompletionNote("");
+    setConfirmDialog({ ...EMPTY_CONFIRM, open: true, ...cfg });
+    confirmDialogAction.current = action;
+  };
+
+  const applyUpdated = (updated) =>
+    setSchedules((prev) => prev.map((s) => (s.id === updated._id || s.id === updated.id ? normalizeSchedule(updated) : s)));
+
+  const handleActionError = (err, fallback) => {
+    if (err.status === 403) showErrorDialog("Access Denied", err.message);
+    else if (err.status === 409) {
+      // Someone else got there first; their result stands. Reload to show it.
+      showToast(err.message || "This task was already updated.", "warning");
+      fetchSchedules();
+    } else showToast(err.message || fallback, "error");
+  };
+
+  const handleSubmitCompletion = (id) => {
     const target = schedules.find((s) => s.id === id);
-    setConfirmDialog({
-      open: true,
-      title: "Mark as completed?",
-      message: `Mark "${target?.title ?? "this task"}" as completed? Your name and the time will be recorded, and it cannot be undone. It will stay visible for ${COMPLETED_RETENTION_DAYS} days.`,
-    });
-    confirmDialogAction.current = async () => {
-      setCompletingId(id);
-      try {
-        const updated = await api.complete(id);
-        setSchedules((prev) => prev.map((s) => (s.id === id ? normalizeSchedule(updated) : s)));
-        showToast("Task marked as completed.");
-      } catch (err) {
-        if (err.status === 403) showErrorDialog("Access Denied", err.message);
-        else showToast(err.message || "Failed to mark as completed.", "error");
-      } finally {
-        setCompletingId(null);
+    openConfirm(
+      {
+        title: "Submit as completed?",
+        message: `Submit "${target?.title ?? "this task"}" for approval? It stays Pending until a Super Admin approves it.`,
+        noteLabel: "Completion note (optional)", confirmLabel: "Submit for approval",
+      },
+      async () => {
+        setCompletingId(id);
+        try {
+          applyUpdated(await api.submitCompletion(id, completionNoteRef.current.trim()));
+          showToast("Submitted. Waiting for approval.");
+        } catch (err) { handleActionError(err, "Failed to submit completion."); }
+        finally { setCompletingId(null); }
       }
-    };
+    );
+  };
+
+  const handleApproveCompletion = (id) => {
+    const target = schedules.find((s) => s.id === id);
+    openConfirm(
+      {
+        title: "Approve completion?",
+        message: `Mark "${target?.title ?? "this task"}" as Completed? Your name and the time will be recorded, and it cannot be undone. It will stay visible for ${COMPLETED_RETENTION_DAYS} days.`,
+        confirmLabel: "Approve",
+      },
+      async () => {
+        setCompletingId(id);
+        try {
+          applyUpdated(await api.approveCompletion(id));
+          showToast("Completion approved.");
+        } catch (err) { handleActionError(err, "Failed to approve completion."); }
+        finally { setCompletingId(null); }
+      }
+    );
+  };
+
+  const handleSendBack = (id) => {
+    const target = schedules.find((s) => s.id === id);
+    openConfirm(
+      {
+        title: "Send back?",
+        message: `Return "${target?.title ?? "this task"}" to the assignee? It goes back to plain Pending.`,
+        noteLabel: "Reason (optional)", confirmLabel: "Send back", color: "warning",
+      },
+      async () => {
+        setCompletingId(id);
+        try {
+          applyUpdated(await api.rejectCompletion(id, completionNoteRef.current.trim()));
+          showToast("Sent back to the assignee.");
+        } catch (err) { handleActionError(err, "Failed to send back."); }
+        finally { setCompletingId(null); }
+      }
+    );
   };
 
   const closeConfirmDialog = () => {
-    setConfirmDialog({ open: false, title: "", message: "" });
+    setConfirmDialog(EMPTY_CONFIRM);
     confirmDialogAction.current = null;
   };
 
@@ -511,6 +663,133 @@ export const useSchedulePage = () => {
     const action = confirmDialogAction.current;
     closeConfirmDialog();
     if (action) await action();
+  };
+
+  // ── corrections: edit / reassign a Pending task (FSR-SCH-009) ─────────────
+  // An admin proposes the change with a 3–500 character reason. It only takes
+  // effect when a DIFFERENT Super Admin approves it.
+  const EMPTY_CORR = { title: "", description: "", dueDate: "", assignedTo: "", reason: "" };
+  const [corrTarget, setCorrTarget] = useState(null);
+  const [corrForm, setCorrForm] = useState(EMPTY_CORR);
+  const [corrError, setCorrError] = useState("");
+  const [corrFieldErrors, setCorrFieldErrors] = useState({}); // field name -> message (FSR-SCH-032)
+  const [corrSubmitting, setCorrSubmitting] = useState(false);
+
+  const openCorrection = (s) => {
+    if (!canManage) { denyAccess("correct tasks"); return; }
+    setCorrError("");
+    setCorrFieldErrors({});
+    setCorrTarget(s);
+    setCorrForm({
+      title: s.title ?? "",
+      description: s.description ?? "",
+      dueDate: dueKey(s.dueDate),
+      assignedTo: String(s.assignedTo?._id ?? s.assignedTo?.id ?? s.assignedTo ?? ""),
+      reason: "",
+    });
+  };
+  const closeCorrection = () => { if (!corrSubmitting) { setCorrTarget(null); setCorrError(""); setCorrFieldErrors({}); } };
+  const handleCorrChange = (e) => {
+    const { name, value } = e.target;
+    setCorrError("");
+    setCorrFieldErrors((p) => ({ ...p, [name]: undefined }));
+    setCorrForm((p) => ({ ...p, [name]: value }));
+  };
+
+  const submitCorrection = async () => {
+    if (!corrTarget) return;
+    const currentAssignee = String(corrTarget.assignedTo?._id ?? corrTarget.assignedTo?.id ?? corrTarget.assignedTo ?? "");
+    const currentDue = dueKey(corrTarget.dueDate);
+
+    // Check every field and report each problem next to its field. Nothing is
+    // sent while any field is invalid.
+    const errors = {};
+    const reason = corrForm.reason.trim();
+    if (reason.length < REASON_MIN || reason.length > NOTE_MAX) errors.reason = `Give a reason of ${REASON_MIN} to ${NOTE_MAX} characters.`;
+    const title = corrForm.title.trim();
+    if (title.length < TITLE_MIN || title.length > TITLE_MAX) errors.title = `Title must be ${TITLE_MIN} to ${TITLE_MAX} characters.`;
+    const description = corrForm.description.trim();
+    if (description.length > DESCRIPTION_MAX) errors.description = `Description must be ${DESCRIPTION_MAX} characters or fewer.`;
+    if (!corrForm.dueDate) errors.dueDate = "Due date is required.";
+    // A due date that was not changed is not re-checked, so a task that is
+    // already past due can still have its other fields edited.
+    else if (corrForm.dueDate !== currentDue && corrForm.dueDate < localDateKey(new Date())) errors.dueDate = "Due date cannot be in the past.";
+    if (!corrForm.assignedTo) errors.assignedTo = "Choose who this task is assigned to.";
+
+    if (Object.keys(errors).length) { setCorrFieldErrors(errors); setCorrError(""); return; }
+
+    // Send only what actually changed.
+    const payload = { reason };
+    if (title !== corrTarget.title) payload.title = title;
+    if (description !== (corrTarget.description ?? "")) payload.description = description;
+    if (corrForm.dueDate !== currentDue) payload.dueDate = corrForm.dueDate;
+    if (corrForm.assignedTo !== currentAssignee) payload.assignedTo = corrForm.assignedTo; // a reassignment
+    if (Object.keys(payload).length === 1) { setCorrFieldErrors({}); setCorrError("Change at least one field or pick a different person."); return; }
+
+    setCorrSubmitting(true);
+    try {
+      const created = await api.proposeCorrection(corrTarget.id, payload);
+      setCorrections((prev) => [created, ...prev]);
+      setCorrTarget(null);
+      setCorrFieldErrors({});
+      showToast("Correction sent for approval. The task is unchanged until it is approved.");
+    } catch (err) {
+      if (err.status === 403) showErrorDialog("Access Denied", err.message);
+      else if (err.errors) { setCorrFieldErrors(err.errors); setCorrError(""); } // server-side field messages
+      else setCorrError(err.message || "Failed to send the correction.");
+    } finally {
+      setCorrSubmitting(false);
+    }
+  };
+
+  const pendingCorrectionFor = (scheduleId) =>
+    corrections.find((c) => String(c.schedule?._id ?? c.schedule) === String(scheduleId)) ?? null;
+
+  // Super Admins only, and never your own proposal (the server enforces both).
+  const canDecideCorrection = (c) => isSuper && String(c.proposedBy?._id ?? c.proposedBy) !== myId;
+
+  const handleApproveCorrection = (c) => {
+    const sid = String(c.schedule?._id ?? c.schedule);
+    openConfirm(
+      {
+        title: "Approve this correction?",
+        message: `Apply the proposed change to "${c.schedule?.title ?? "this task"}"? The assignee(s) will be notified. It is checked again against the task as it is now.`,
+        confirmLabel: "Approve change",
+      },
+      async () => {
+        try {
+          const { schedule } = await api.approveCorrection(sid, c._id);
+          applyUpdated(schedule);
+          setCorrections((prev) => prev.filter((x) => x._id !== c._id));
+          showToast("Correction approved and applied.");
+        } catch (err) {
+          if (err.status === 409) {
+            // stale or already decided: the task was left unchanged
+            setCorrections((prev) => prev.filter((x) => x._id !== c._id));
+            showErrorDialog("Not applied", err.message);
+            fetchSchedules();
+          } else handleActionError(err, "Failed to approve the correction.");
+        }
+      }
+    );
+  };
+
+  const handleRejectCorrection = (c) => {
+    const sid = String(c.schedule?._id ?? c.schedule);
+    openConfirm(
+      {
+        title: "Reject this correction?",
+        message: `The task "${c.schedule?.title ?? ""}" stays exactly as it is.`,
+        noteLabel: "Note (optional)", confirmLabel: "Reject", color: "error",
+      },
+      async () => {
+        try {
+          await api.rejectCorrection(sid, c._id, completionNoteRef.current.trim());
+          setCorrections((prev) => prev.filter((x) => x._id !== c._id));
+          showToast("Correction rejected. The task is unchanged.");
+        } catch (err) { handleActionError(err, "Failed to reject the correction."); }
+      }
+    );
   };
 
   return {
@@ -525,12 +804,18 @@ export const useSchedulePage = () => {
     importState, importParsing, importing, importProgress, importSummary,
     skipDuplicates, setSkipDuplicates,
     canImport, openImport, closeImport, handleImportFile, confirmImport, handleDownloadTemplate,
-    // completion
-    handleComplete, completingId,
+    // completion (submit → approve / send back)
+    handleSubmitCompletion, handleApproveCompletion, handleSendBack, completingId,
+    completionNote, handleNoteChange,
     confirmDialog, closeConfirmDialog, submitConfirmDialog,
+    // corrections (edit / reassign a Pending task)
+    corrections, pendingCorrectionFor, canDecideCorrection,
+    handleApproveCorrection, handleRejectCorrection,
+    corrTarget, corrForm, corrError, corrFieldErrors, corrSubmitting,
+    openCorrection, closeCorrection, handleCorrChange, submitCorrection,
     // feedback
     toast, closeToast, errorDialog, closeErrorDialog,
     // permissions + meta
-    canManage,
+    canManage, isSuper, canReview, myId, now, focusId,
   };
 };

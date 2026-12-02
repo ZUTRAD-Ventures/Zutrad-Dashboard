@@ -233,8 +233,8 @@ function App() {
 
           {/* Permission-gated — admins always through; others need the page granted */}
           <Route path="/reports"      element={protect(<ReportsPage />)} />
-          {/* Administrators and superadmins only — role is re-checked by the backend /schedules routes */}
-          <Route path="/schedule"     element={protectAdmin(<SchedulePage />)} />
+          {/* Everyone approved can open it; the backend decides what each person may see (admins: all tasks, staff: only their own) */}
+          <Route path="/schedule"     element={protect(<SchedulePage />)} />
           <Route path="/maintenance"  element={protect(<MaintenancePage />)} />
           <Route path="/supply"       element={protect(<SupplyPage />)} />
           <Route path="/store"        element={protect(<StorePage />)} />
