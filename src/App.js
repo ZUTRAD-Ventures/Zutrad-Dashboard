@@ -180,6 +180,16 @@ function App() {
     </ProtectedRoute>
   );
 
+  // Needs an explicit page permission (superadmins hold every page implicitly).
+  // The backend re-checks this on every request; this just avoids a dead page.
+  const protectPermission = (page, element) => (
+    <ProtectedRoute isAuthenticated={isAuthenticated}>
+      <AppLayout currentUser={currentUser}>
+        {isSuperAdmin || currentUser?.permissions?.includes(page) ? element : <Navigate to="/" replace />}
+      </AppLayout>
+    </ProtectedRoute>
+  );
+
   // Administrators and superadmins only.
   const protectAdmin = (element) => (
     <ProtectedRoute isAuthenticated={isAuthenticated}>
@@ -232,9 +242,9 @@ function App() {
           <Route path="/machines"     element={protect(<ClientMachinesPage />)} />
 
           {/* Permission-gated — admins always through; others need the page granted */}
-          <Route path="/reports"      element={protect(<ReportsPage />)} />
-          {/* Everyone approved can open it; the backend decides what each person may see (admins: all tasks, staff: only their own) */}
-          <Route path="/schedule"     element={protect(<SchedulePage />)} />
+          <Route path="/reports"      element={protectPermission("reports", <ReportsPage />)} />
+          {/* Administrators and superadmins only — role is re-checked by the backend /schedules routes */}
+          <Route path="/schedule"     element={protectAdmin(<SchedulePage />)} />
           <Route path="/maintenance"  element={protect(<MaintenancePage />)} />
           <Route path="/supply"       element={protect(<SupplyPage />)} />
           <Route path="/store"        element={protect(<StorePage />)} />

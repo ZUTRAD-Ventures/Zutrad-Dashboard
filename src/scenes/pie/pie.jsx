@@ -202,7 +202,7 @@ const Pie = () => {
               >
                 <Box flex="1" minWidth={0} pr="12px">
                   <Typography fontSize="13px" color={colors.grey[100]} fontWeight="600">
-                    {report.client.companyName} — Line {report.lineNumber}
+                    {report.client?.companyName}{report.lineNumber ? ` — Line ${report.lineNumber}` : ""}
                   </Typography>
                   <Typography fontSize="12px" color={colors.grey[400]} mt="2px">
                     {report.reportDetails}
