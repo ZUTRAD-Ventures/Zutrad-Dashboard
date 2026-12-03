@@ -47,6 +47,11 @@ export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports
 // 025). Only a Super Admin can give or take them, so they appear only in this list.
 export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "administrator"];
 
+// Readable names for the permission picker. Plain page names (store, supply, ...)
+// show as they are; the Schedule grants get a friendly label.
+const PAGE_LABELS = { "schedule:import": "Schedule import", "schedule:export": "Schedule export" };
+export const pageLabel = (p) => PAGE_LABELS[p] || String(p ?? "");
+
 // Roles a super admin can demote an administrator into. Kept separate from
 // ALLOWED_SIGNUP_ROLES on the backend conceptually, but currently the same
 // set — update both places together if that ever changes.
