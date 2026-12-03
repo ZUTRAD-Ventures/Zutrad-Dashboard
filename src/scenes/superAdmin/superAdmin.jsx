@@ -33,7 +33,7 @@ import ShieldOutlinedIcon from "@mui/icons-material/ShieldOutlined";
 import KeyboardDoubleArrowUpOutlinedIcon from "@mui/icons-material/KeyboardDoubleArrowUpOutlined";
 import KeyboardDoubleArrowDownOutlinedIcon from "@mui/icons-material/KeyboardDoubleArrowDownOutlined";
 import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
-import { useSuperAdminPage } from "../global/management.logic";
+import { useSuperAdminPage, pageLabel } from "../global/management.logic";
 import ClientImportDialog from "../global/clientImportDialog";
 import { useDateFormat } from "../settings/dateFormat.logic";
 
@@ -665,7 +665,7 @@ const SuperAdminPage = () => {
                   "& .MuiInputBase-input": { color: colors.grey[100] },
                 }}>
                 {assignablePages.map((p) => (
-                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{p}</MenuItem>
+                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{pageLabel(p)}</MenuItem>
                 ))}
               </TextField>
               <Button variant="contained" color="secondary" onClick={handleAssignRole}
@@ -728,7 +728,7 @@ const SuperAdminPage = () => {
                   "& .MuiInputBase-input": { color: colors.grey[100] },
                 }}>
                 {removablePages.map((p) => (
-                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{p}</MenuItem>
+                  <MenuItem key={p} value={p} sx={{ textTransform: "capitalize" }}>{pageLabel(p)}</MenuItem>
                 ))}
               </TextField>
               <Button variant="outlined" onClick={handleRemoveRole}

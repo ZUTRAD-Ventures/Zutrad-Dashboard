@@ -119,46 +119,10 @@ export const applyNotificationSettings = (notifications, settings) => {
    which is what makes persisting read/dismissed state possible at all.
    ========================================================================= */
 
-const buildReportNotifications = (notifications, reports = [], dateFormat) => {
-  reports.forEach((report) => {
-    const recordId = report._id ?? report.id;
-    const isPending = report.status === "pending";
-    const isApproved = report.status === "approved";
-    const isRejected = report.status === "rejected";
-
-    if (isPending) {
-      notifications.push({
-        id: `report-${recordId}`,
-        type: "report",
-        title: "Report Pending Approval",
-        message: `${report.reportDetails} (${report.client.companyName})`,
-        time: getTimeAgo(report.createdAt, dateFormat),
-        read: false,
-        createdAt: report.createdAt,
-      });
-    } else if (isApproved) {
-      notifications.push({
-        id: `report-${recordId}`,
-        type: "report",
-        title: "Report Approved",
-        message: `Report approved: ${report.reportDetails.substring(0, 60)}... (${report.client.companyName})`,
-        time: getTimeAgo(report.createdAt, dateFormat),
-        read: true,
-        createdAt: report.createdAt,
-      });
-    } else if (isRejected) {
-      notifications.push({
-        id: `report-${recordId}`,
-        type: "report",
-        title: "Report Rejected",
-        message: `Report rejected: ${report.reportDetails.substring(0, 60)}... (${report.client.companyName})`,
-        time: getTimeAgo(report.createdAt, dateFormat),
-        read: true,
-        createdAt: report.createdAt,
-      });
-    }
-  });
-};
+// Report notifications (new submissions for reviewers, approvals and rejections
+// for submitters) are stored on the server, one row per recipient, and arrive
+// with the other stored notifications from GET /schedules/notifications. They are
+// no longer derived from the report list, which would show them twice.
 
 const buildMaintenanceNotifications = (notifications, maintenances = [], dateFormat) => {
   maintenances.forEach((maint) => {
@@ -234,7 +198,8 @@ const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
   rows.forEach((n) => {
     notifications.push({
       id: `schedule-${n._id}`,
-      type: "schedule",
+      // Stored report notifications (e.g. a rejection) follow the Reports toggle.
+      type: n.type === "report" ? "report" : "schedule",
       title: n.title,
       message: n.message,
       link: n.link || "",
@@ -260,10 +225,9 @@ const buildSignupNotifications = (notifications, signups = [], dateFormat) => {
   });
 };
 
-export const generateNotifications = ({ reports = [], maintenances = [], supplies = [], storeItems = [], signups = [], scheduleNotifs = [] } = {}, dateFormat = "DD/MM/YYYY") => {
+export const generateNotifications = ({ maintenances = [], supplies = [], storeItems = [], signups = [], scheduleNotifs = [] } = {}, dateFormat = "DD/MM/YYYY") => {
   const notifications = [];
 
-  buildReportNotifications(notifications, reports, dateFormat);
   buildMaintenanceNotifications(notifications, maintenances, dateFormat);
   buildSupplyNotifications(notifications, supplies, dateFormat);
   buildLowStockNotification(notifications, storeItems);
@@ -298,8 +262,7 @@ export const buildTypeConfig = (iconMap) => ({
    ========================================================================= */
 
 const fetchNotificationSources = async () => {
-  const [reportsRes, maintenanceRes, supplyRes, storeRes, signupsRes, scheduleRes] = await Promise.all([
-    fetch(`${API_BASE}/reports`, { headers: authHeaders() }),
+  const [maintenanceRes, supplyRes, storeRes, signupsRes, scheduleRes] = await Promise.all([
     fetch(`${API_BASE}/maintenance`, { headers: authHeaders() }),
     fetch(`${API_BASE}/supply`, { headers: authHeaders() }),
     fetch(`${API_BASE}/store`, { headers: authHeaders() }),
@@ -307,8 +270,7 @@ const fetchNotificationSources = async () => {
     fetch(`${API_BASE}/schedules/notifications`, { headers: authHeaders() }),
   ]);
 
-  const [reports, maintenances, supplies, storeItems, signups, scheduleNotifs] = await Promise.all([
-    reportsRes.ok ? reportsRes.json() : [],
+  const [maintenances, supplies, storeItems, signups, scheduleNotifs] = await Promise.all([
     maintenanceRes.ok ? maintenanceRes.json() : [],
     supplyRes.ok ? supplyRes.json() : [],
     storeRes.ok ? storeRes.json() : [],
@@ -316,7 +278,7 @@ const fetchNotificationSources = async () => {
     scheduleRes.ok ? scheduleRes.json() : [],
   ]);
 
-  return { reports, maintenances, supplies, storeItems, signups, scheduleNotifs };
+  return { maintenances, supplies, storeItems, signups, scheduleNotifs };
 };
 
 // Fetches everything, builds the feed, applies this user's notification

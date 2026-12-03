@@ -1,8 +1,7 @@
 // LOCAL TESTING ONLY: does nothing unless REACT_APP_REPORTS_MOCK=true in dev.
 // Kept as the FIRST import so the fake session exists before anything reads it.
 import "./reports.preview";
-import { useState, useMemo, useEffect, useRef } from "react";
-import { formatDate } from "../../utils/dateFormat";
+import { useState, useEffect, useRef } from "react";
 import { getCurrentUser, getToken, hasPermission, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { notifyReportsChanged } from "../../utils/eventbus";
 
@@ -33,20 +32,21 @@ const safeJson = async (res) => {
   }
 };
 
-// Client-side upload limits. These give instant feedback before the upload,
-// but the SERVER must enforce its own limits too (never trust the client).
-// Adjust to match your multer config.
-const CREATE_REPORT_MAX_FILES = 5;
-const CREATE_REPORT_MAX_FILE_SIZE_MB = 10;
-const CREATE_REPORT_MAX_FILE_SIZE_BYTES = CREATE_REPORT_MAX_FILE_SIZE_MB * 1024 * 1024;
+// Client-side upload limits (FSR-REP-003). These give instant feedback before
+// the upload; the SERVER enforces the same limits and also verifies file
+// content and scans for malware.
+export const MAX_FILES = 10;
+export const MAX_FILE_SIZE_MB = 100;
+export const MAX_TOTAL_SIZE_MB = 250;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+const MAX_TOTAL_SIZE_BYTES = MAX_TOTAL_SIZE_MB * 1024 * 1024;
+export const ALLOWED_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".docx", ".xlsx"];
+export const ALLOWED_FORMATS_TEXT = "PDF, PNG, JPEG, DOCX or XLSX";
+export const REF_MAX_LENGTH = 100;
 
 /* =========================================================================
    CONFIG
    ========================================================================= */
-
-// Must match the limits in routes/report.js (multer)
-export const MAX_FILES = 20;
-export const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100 MB
 
 export const formatFileSize = (bytes = 0) => {
   if (bytes < 1024) return `${bytes} B`;
@@ -59,7 +59,26 @@ export const formatFileSize = (bytes = 0) => {
 export const CURRENT_USER = getCurrentUser();
 export const CURRENT_ROLE = CURRENT_USER?.role ?? null;
 
-export const STATUS_TABS = ["all", "pending", "approved", "rejected"];
+// "archived" is a read-only view; archived reports are never part of the other
+// tabs or their totals (FSR-REP-007).
+export const STATUS_TABS = ["all", "pending", "approved", "rejected", "withdrawn", "archived"];
+export const REASON_MAX_LENGTH = 1000;
+const EMPTY_SUMMARY = { all: 0, pending: 0, approved: 0, rejected: 0, withdrawn: 0, archived: 0 };
+
+// Optional reference numbers on the form, in display order.
+export const REF_FIELDS = [
+  { name: "lineNumber", label: "Line Number" },
+  { name: "invoiceNumber", label: "Invoice Number" },
+  { name: "poNumber", label: "PO Number" },
+  { name: "waybillNumber", label: "Waybill Number" },
+];
+
+const EMPTY_FORM = { reportDetails: "", clientId: "", lineNumber: "", invoiceNumber: "", poNumber: "", waybillNumber: "" };
+
+const currentUserId = () => {
+  const u = getCurrentUser();
+  return u?._id ?? u?.id ?? null;
+};
 
 /* =========================================================================
    STATUS STYLING HELPERS — colors/icons keyed by report status.
@@ -68,12 +87,15 @@ export const STATUS_TABS = ["all", "pending", "approved", "rejected"];
 export const statusStyles = (status, colors) => {
   if (status === "approved") return { bg: colors.greenAccent[700], text: colors.greenAccent[300], border: colors.greenAccent[600] };
   if (status === "rejected") return { bg: colors.redAccent[700], text: colors.redAccent[300], border: colors.redAccent[500] };
+  if (status === "withdrawn") return { bg: colors.grey[700], text: colors.grey[300], border: colors.grey[500] };
+  if (status === "archived") return { bg: colors.grey[800], text: colors.grey[400], border: colors.grey[600] };
   return { bg: colors.blueAccent[700], text: colors.blueAccent[200], border: colors.blueAccent[500] };
 };
 
 export const getStatusIcon = (status, iconMap) => {
   if (status === "approved") return iconMap.approved;
   if (status === "rejected") return iconMap.rejected;
+  if (status === "withdrawn") return iconMap.withdrawn ?? iconMap.rejected;
   return iconMap.pending;
 };
 
@@ -81,6 +103,8 @@ export const getTabColor = (tab, colors) => {
   if (tab === "pending") return colors.blueAccent[400];
   if (tab === "approved") return colors.greenAccent[400];
   if (tab === "rejected") return colors.redAccent[400];
+  if (tab === "withdrawn") return colors.grey[400];
+  if (tab === "archived") return colors.grey[500];
   return colors.grey[300];
 };
 
@@ -100,53 +124,31 @@ const normalizeReport = (r) => ({ ...r, id: r._id ?? r.id });
 const normalizeClient = (c) => ({ ...c, id: c._id ?? c.id });
 
 /* =========================================================================
-   CSV EXPORT
-   ========================================================================= */
-
-export const exportReportsCSV = (reports) => {
-  const headers = ["ID", "Client", "Line", "Filed By", "Date", "Status", "Details", "Attachments"];
-  const rows = reports.map((r) => [
-    r.id ?? r._id,
-    r.client?.companyName ?? "",
-    r.lineNumber,
-    r.user ? `${r.user.firstName} ${r.user.surname}` : "",
-    formatDate(r.createdAt),
-    r.status,
-    r.reportDetails.replace(/"/g, '""'),
-    // Only the original file names go in the CSV (not the files themselves)
-    (r.attachments || []).map((f) => f.name).join("; "),
-  ]);
-  const content = [headers, ...rows].map((r) => r.map((v) => `"${v}"`).join(",")).join("\n");
-  const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `zutrad_reports_${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
-};
-
-/* =========================================================================
    MAIN HOOK
    ========================================================================= */
 
 export const useReportsPage = () => {
   // ── permission flags ───────────────────────────────────────────────────────
-  // canCreateReport: requires "reports" permission (or superadmin)
-  // canModerate: administrator or superadmin only (approve / reject)
-  // canExport: administrator or superadmin only
-  // canDelete: superadmin only
-  const canCreateReport = hasPermission("reports");
-  const canModerate = isAdminOrSuper();
-  const canExport = isAdminOrSuper();
+  // canViewReports: explicit "reports" page permission (FSR-REP-001)
+  // canCreateReport: explicit "reportSubmit" permission (FSR-REP-002)
+  // canApproveRole / canModerate: Super Admin only (approve and reject)
+  // canExport: administrator or superadmin, or staff a Super Admin granted "reportExport" (FSR-REP-011)
+  // canDelete: superadmin only (archive and the two-person deletion)
+  // canDownload: anyone who can open the Report module (FSR-REP-009); the
+  //   server still limits it to reports in the caller's own scope.
+  // The server re-checks all of these; they only decide what the UI offers.
+  const canViewReports = hasPermission("reports");
+  const canCreateReport = hasPermission("reportSubmit");
+  const canApproveRole = isSuperAdmin();
+  const canModerate = isSuperAdmin();
+  const canExport = isAdminOrSuper() || hasPermission("reportExport");
   const canDelete = isSuperAdmin();
-  // canDownload: administrator or superadmin only (download attachments).
-  // Change this line if regular users should also be able to download.
-  const canDownload = isAdminOrSuper();
+  const canDownload = canViewReports;
 
   // ---- raw state ----------------------------------------------------------
   const [reports, setReports] = useState([]);
   const [clients, setClients] = useState([]);
+  const [summary, setSummary] = useState(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -166,7 +168,7 @@ export const useReportsPage = () => {
     if (!canCreateReport) {
       showErrorDialog(
         "Access Denied",
-        "You don't have permission to create reports. Ask an administrator to grant you reports access."
+        "You don't have permission to submit reports. Ask an administrator to grant you report submission access."
       );
       return;
     }
@@ -174,11 +176,11 @@ export const useReportsPage = () => {
   };
 
   // rejection dialog
-  const [rejectDialog, setRejectDialog] = useState({ open: false, reportId: null, reason: "" });
+  const [rejectDialog, setRejectDialog] = useState({ open: false, reportId: null, version: null, reason: "", error: "" });
   const [confirmDialog, setConfirmDialog] = useState({ open: false, title: "", message: "" });
   const confirmDialogAction = useRef(null);
 
-  const [form, setForm] = useState({ reportDetails: "", lineNumber: "", clientId: "" });
+  const [form, setForm] = useState(EMPTY_FORM);
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -189,8 +191,8 @@ export const useReportsPage = () => {
 
   // ---- download confirmation dialog ----------------------------------------
   // `file` is one entry from report.attachments: { name, storedName }
-  const [downloadDialog, setDownloadDialog] = useState({ open: false, file: null });
-  const closeDownloadDialog = () => setDownloadDialog({ open: false, file: null });
+  const [downloadDialog, setDownloadDialog] = useState({ open: false, file: null, reportId: null });
+  const closeDownloadDialog = () => setDownloadDialog({ open: false, file: null, reportId: null });
 
   // ---- toast helpers -------------------------------------------------------
   const showToast = (message, severity = "success") =>
@@ -198,63 +200,60 @@ export const useReportsPage = () => {
 
   const closeToast = () => setToast((t) => ({ ...t, open: false }));
 
-  // ---- fetch reports + clients on mount --------------------------------------
-  // Both requests run in parallel. Clients now come from the real API
-  // instead of mockDataClients, so the create-report form's dropdown
-  // always submits a genuine Mongo _id.
-  const fetchReports = async () => {
-    setLoading(true);
+  // ---- fetch ------------------------------------------------------------------
+  // The server filters by status and search text inside the caller's own record
+  // scope, and returns the matching totals, so nothing out of scope reaches the
+  // browser. `latest` drops answers that arrive after a newer request.
+  const latest = useRef(0);
+  const fetchReports = async ({ first = false } = {}) => {
+    const ticket = ++latest.current;
+    if (first) setLoading(true);
     setLoadError("");
     try {
-      const [reportsRes, clientsRes] = await Promise.all([
-        fetch(`${API_BASE}/reports`, { headers: authHeaders() }),
-        fetch(`${API_BASE}/clients`, { headers: authHeaders() }),
+      const params = new URLSearchParams();
+      if (activeTab !== "all") params.set("status", activeTab);
+      if (search.trim()) params.set("q", search.trim());
+      const summaryParams = new URLSearchParams();
+      if (search.trim()) summaryParams.set("q", search.trim());
+      const [reportsRes, summaryRes, clientsRes] = await Promise.all([
+        fetch(`${API_BASE}/reports?${params}`, { headers: authHeaders() }),
+        fetch(`${API_BASE}/reports/summary?${summaryParams}`, { headers: authHeaders() }),
+        first ? fetch(`${API_BASE}/clients`, { headers: authHeaders() }) : Promise.resolve(null),
       ]);
+      if (ticket !== latest.current) return;
 
-      if (!reportsRes.ok) throw new Error("Failed to load reports.");
-      const reportsData = await reportsRes.json();
-      setReports(reportsData.map(normalizeReport));
+      if (reportsRes.status === 403) throw new Error("You do not have access to the Report module.");
+      if (!reportsRes.ok) throw new Error((await safeJson(reportsRes)).message || "Failed to load reports.");
+      setReports((await reportsRes.json()).map(normalizeReport));
+      setSummary(summaryRes.ok ? await summaryRes.json() : EMPTY_SUMMARY);
 
-      if (clientsRes.ok) {
-        const clientsData = await clientsRes.json();
-        setClients(clientsData.map(normalizeClient));
-      } else {
-        setClients([]);
+      if (clientsRes) {
+        setClients(clientsRes.ok ? (await clientsRes.json()).map(normalizeClient) : []);
       }
     } catch (err) {
+      if (ticket !== latest.current) return;
       setLoadError(err.message);
       showToast(err.message, "error");
     } finally {
-      setLoading(false);
+      if (ticket === latest.current) setLoading(false);
     }
   };
 
+  // First load immediately; later changes to the tab or search text reload (search is debounced).
+  const firstLoad = useRef(true);
   useEffect(() => {
-    fetchReports();
+    const first = firstLoad.current;
+    firstLoad.current = false;
+    const timer = setTimeout(() => fetchReports({ first }), first ? 0 : 300);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [activeTab, search]);
 
-  // ---- derived data: status counts -----------------------------------------
-  const counts = useMemo(() => ({
-    all: reports.length,
-    pending: reports.filter((r) => r.status === "pending").length,
-    approved: reports.filter((r) => r.status === "approved").length,
-    rejected: reports.filter((r) => r.status === "rejected").length,
-  }), [reports]);
-
-  // ---- derived data: search + tab filtering --------------------------------
-  const filtered = useMemo(() => {
-    return reports.filter((r) => {
-      const q = search.toLowerCase();
-      const matchSearch =
-        !q ||
-        r.client?.companyName?.toLowerCase().includes(q) ||
-        r.reportDetails?.toLowerCase().includes(q) ||
-        (r.user ? `${r.user.firstName} ${r.user.surname}` : "").toLowerCase().includes(q);
-      const matchTab = activeTab === "all" || r.status === activeTab;
-      return matchSearch && matchTab;
-    });
-  }, [reports, search, activeTab]);
+  // Totals for the tabs and stat tiles: scoped by the server, archived excluded
+  // from every total except "archived".
+  const counts = summary;
+  // The list already is the filtered result set.
+  const filtered = reports;
 
   const clearFilters = () => {
     setSearch("");
@@ -280,18 +279,27 @@ export const useReportsPage = () => {
     // Browsers ignore a selection identical to the previous one otherwise.
     e.target.value = "";
 
-    // Reject oversized files up front, with a clear message
-    const tooBig = picked.find((f) => f.size > CREATE_REPORT_MAX_FILE_SIZE_BYTES);
+    // Reject disallowed formats and oversized files up front, with a clear message
+    const badType = picked.find((f) => !ALLOWED_EXTENSIONS.includes(`.${f.name.split(".").pop().toLowerCase()}`));
+    if (badType) {
+      setFormError(`"${badType.name}" is not allowed. Allowed formats: ${ALLOWED_FORMATS_TEXT}.`);
+      return;
+    }
+    const tooBig = picked.find((f) => f.size > MAX_FILE_SIZE_BYTES);
     if (tooBig) {
-      setFormError(`"${tooBig.name}" is larger than ${CREATE_REPORT_MAX_FILE_SIZE_MB} MB.`);
+      setFormError(`"${tooBig.name}" is larger than ${MAX_FILE_SIZE_MB} MB.`);
       return;
     }
 
     // Append to the existing selection (instead of replacing it) so the
-    // user can add files in several rounds, then enforce the max count.
+    // user can add files in several rounds, then enforce count and total size.
     const combined = [...attachments, ...picked];
-    if (combined.length > CREATE_REPORT_MAX_FILES) {
-      setFormError(`You can attach at most ${CREATE_REPORT_MAX_FILES} files.`);
+    if (combined.length > MAX_FILES) {
+      setFormError(`You can attach at most ${MAX_FILES} files.`);
+      return;
+    }
+    if (combined.reduce((sum, f) => sum + f.size, 0) > MAX_TOTAL_SIZE_BYTES) {
+      setFormError(`Attachments can total at most ${MAX_TOTAL_SIZE_MB} MB.`);
       return;
     }
     setAttachments(combined);
@@ -302,7 +310,7 @@ export const useReportsPage = () => {
     setAttachments((prev) => prev.filter((_, i) => i !== index));
 
   const resetForm = () => {
-    setForm({ reportDetails: "", lineNumber: "", clientId: "" });
+    setForm(EMPTY_FORM);
     // Clear files too, otherwise they'd leak into the next report
     setAttachments([]);
     setFormError("");
@@ -313,29 +321,50 @@ export const useReportsPage = () => {
     resetForm();
   };
 
-  const handleSubmit = async () => {
+  // FSR-REP-013: a repeated Invoice / PO / Waybill number for the same client is
+  // warned about, never blocked. Confirming repeats the request with the flag.
+  const [duplicateDialog, setDuplicateDialog] = useState({ open: false, message: "" });
+  const duplicateRetry = useRef(null);
+  const askAboutDuplicates = (message, retry) => {
+    duplicateRetry.current = retry;
+    setDuplicateDialog({ open: true, message });
+  };
+  const closeDuplicateDialog = () => {
+    duplicateRetry.current = null;
+    setDuplicateDialog({ open: false, message: "" });
+  };
+  const confirmDuplicateDialog = async () => {
+    const retry = duplicateRetry.current;
+    closeDuplicateDialog();
+    if (retry) await retry();
+  };
+
+  const handleSubmit = () => submitReport(false);
+
+  const submitReport = async (confirmDuplicates) => {
     if (!canCreateReport) {
       showErrorDialog(
         "Access Denied",
-        "You don't have permission to create reports. Ask an administrator to grant you reports access."
+        "You don't have permission to submit reports. Ask an administrator to grant you report submission access."
       );
       return;
     }
 
-    const { reportDetails, lineNumber, clientId } = form;
+    const { reportDetails, clientId } = form;
     if (!reportDetails.trim()) { setFormError("Report details are required."); return; }
     if (!clientId) { setFormError("Please select a client."); return; }
-    if (!lineNumber) { setFormError("Line number is required."); return; }
+    // Line / Invoice / PO / Waybill are optional; only the length is checked.
+    const tooLong = REF_FIELDS.find(({ name }) => form[name].trim().length > REF_MAX_LENGTH);
+    if (tooLong) { setFormError(`${tooLong.label} must be ${REF_MAX_LENGTH} characters or fewer.`); return; }
 
     setSubmitting(true);
     try {
       // Switched from JSON to multipart/form-data so files can be uploaded.
-      // FormData sends everything as strings, so the server must convert
-      // lineNumber back to a number (Number(req.body.lineNumber)).
       const fd = new FormData();
       fd.append("reportDetails", reportDetails);
-      fd.append("lineNumber", lineNumber);
       fd.append("clientId", clientId);
+      REF_FIELDS.forEach(({ name }) => fd.append(name, form[name].trim()));
+      if (confirmDuplicates) fd.append("confirmDuplicates", "true");
 
       // Append every file under the SAME key "files". This key must match
       // the backend: multer's upload.array("files").
@@ -350,15 +379,17 @@ export const useReportsPage = () => {
       });
       // safeJson: don't crash on non-JSON error pages (e.g. 502, missing multer)
       const data = await safeJson(res);
+      if (res.status === 409 && data.code === "DUPLICATE_REFERENCE") {
+        askAboutDuplicates(data.message, () => submitReport(true));
+        return;
+      }
       if (!res.ok) throw new Error(data.message || "Failed to submit report.");
 
-      setReports((prev) => [normalizeReport(data), ...prev]);
-      // A new report always starts "pending", so this always affects the
-      // sidebar's pending-report badge — broadcast so it stays in sync.
-      notifyReportsChanged();
       resetForm();
       setFormOpen(false);
       showToast("Report submitted successfully.");
+      // A new report starts "pending": reload the list and totals and tell the sidebar badge.
+      await afterChange(null);
     } catch (err) {
       setFormError(err.message);
     } finally {
@@ -367,108 +398,298 @@ export const useReportsPage = () => {
   };
 
   // ---- status action handlers ----------------------------------------------
-  const handleApprove = async (id) => {
-    if (!canModerate) {
-      showErrorDialog(
-        "Access Denied",
-        "Only administrators and superadmins can approve reports."
-      );
+  // ── per-report rules (the server enforces the same) ────────────────────────
+  const isOwnReport = (report) => String(report?.user?._id ?? report?.user ?? "") === String(currentUserId() ?? "");
+  // Approval: Super Admin, not the submitter, Pending only.
+  const canApprove = (report) => canApproveRole && !isOwnReport(report) && report.status === "pending";
+  // Reject: Super Admin, not the submitter, Pending only.
+  const canReject = (report) => canModerate && !isOwnReport(report) && report.status === "pending" && !report.archived;
+  const canWithdraw = (report) => isOwnReport(report) && report.status === "pending" && !report.archived;
+  // FSR-REP-012: the submitter corrects a Pending report, or resubmits a Rejected one as a new linked report.
+  const canEdit = (report) => canCreateReport && isOwnReport(report) && report.status === "pending" && !report.archived;
+  const canResubmit = (report) => canCreateReport && isOwnReport(report) && report.status === "rejected";
+
+  // After any change the lists and totals are reloaded from the server, so a
+  // report that moved to another status (or to the archive) leaves this view.
+  const afterChange = async (updated) => {
+    if (updated) setReports((prev) => prev.map((r) => (r.id === (updated._id ?? updated.id) ? normalizeReport(updated) : r)));
+    notifyReportsChanged();
+    await fetchReports();
+  };
+  const replaceReport = afterChange;
+
+  // Approval needs an explicit confirmation (FSR-REP-005). The version the
+  // reviewer saw is sent too, so approving a report that was corrected in the
+  // meantime is refused instead of approving text nobody reviewed.
+  const handleApprove = (report) => {
+    if (!canApproveRole) {
+      showErrorDialog("Access Denied", "Only a Super Admin can approve reports.");
       return;
     }
-    try {
-      const res = await fetch(`${API_BASE}/reports/${id}/approve`, {
-        method: "PATCH",
-        headers: authHeaders(),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Failed to approve report.");
-      const normalized = normalizeReport(data);
-      setReports((prev) => prev.map((r) => (r.id === id ? normalized : r)));
-      // Status changed away from "pending" — sidebar badge needs to shrink.
-      notifyReportsChanged();
-      showToast("Report approved.");
-    } catch (err) {
-      showToast(err.message, "error");
+    if (isOwnReport(report)) {
+      showErrorDialog("Access Denied", "You cannot approve a report you submitted.");
+      return;
     }
+    setConfirmDialog({
+      open: true,
+      title: "Approve report?",
+      message: "Approve this report? Approval is final and cannot be changed afterwards.",
+      confirmLabel: "Approve",
+      confirmColor: "success",
+    });
+    confirmDialogAction.current = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/reports/${report.id}/approve`, {
+          method: "PATCH",
+          headers: authHeaders(),
+          body: JSON.stringify({ confirmed: true, version: report.version }),
+        });
+        const data = await safeJson(res);
+        if (!res.ok) throw new Error(data.message || "Failed to approve report.");
+        replaceReport(data);
+        showToast("Report approved.");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
   };
 
-  const openRejectDialog = (id) => {
+  const handleWithdraw = (report) => {
+    setConfirmDialog({
+      open: true,
+      title: "Withdraw report?",
+      message: "Withdraw this report? It will no longer be reviewed and cannot be edited afterwards.",
+      confirmLabel: "Withdraw",
+      confirmColor: "warning",
+    });
+    confirmDialogAction.current = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/reports/${report.id}/withdraw`, {
+          method: "PATCH",
+          headers: authHeaders(),
+        });
+        const data = await safeJson(res);
+        if (!res.ok) throw new Error(data.message || "Failed to withdraw report.");
+        replaceReport(data);
+        showToast("Report withdrawn.", "warning");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  };
+
+  const openRejectDialog = (report) => {
     if (!canModerate) {
-      showErrorDialog(
-        "Access Denied",
-        "Only administrators and superadmins can reject reports."
-      );
+      showErrorDialog("Access Denied", "Only a Super Admin can reject reports.");
       return;
     }
-    setRejectDialog({ open: true, reportId: id, reason: "" });
+    if (isOwnReport(report)) {
+      showErrorDialog("Access Denied", "You cannot reject a report you submitted.");
+      return;
+    }
+    setRejectDialog({ open: true, reportId: report.id, version: report.version, reason: "", error: "" });
   };
 
   const closeRejectDialog = () =>
-    setRejectDialog({ open: false, reportId: null, reason: "" });
+    setRejectDialog({ open: false, reportId: null, reason: "", error: "" });
 
   const setRejectReason = (reason) =>
-    setRejectDialog((d) => ({ ...d, reason }));
+    setRejectDialog((d) => ({ ...d, reason, error: "" }));
 
+  // FSR-REP-006: the reason is mandatory.
   const handleReject = async () => {
     if (!canModerate) {
-      showErrorDialog(
-        "Access Denied",
-        "Only administrators and superadmins can reject reports."
-      );
+      showErrorDialog("Access Denied", "Only a Super Admin can reject reports.");
       closeRejectDialog();
+      return;
+    }
+    const reason = rejectDialog.reason.trim();
+    if (!reason) {
+      setRejectDialog((d) => ({ ...d, error: "A rejection reason is required." }));
+      return;
+    }
+    if (reason.length > REASON_MAX_LENGTH) {
+      setRejectDialog((d) => ({ ...d, error: `The reason must be ${REASON_MAX_LENGTH} characters or fewer.` }));
       return;
     }
     try {
       const res = await fetch(`${API_BASE}/reports/${rejectDialog.reportId}/reject`, {
         method: "PATCH",
         headers: authHeaders(),
-        body: JSON.stringify({ reason: rejectDialog.reason }),
+        body: JSON.stringify({ reason, version: rejectDialog.version }),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.message || "Failed to reject report.");
-      const normalized = normalizeReport(data);
-      setReports((prev) => prev.map((r) => (r.id === rejectDialog.reportId ? normalized : r)));
-      // Status changed away from "pending" — sidebar badge needs to shrink.
-      notifyReportsChanged();
       closeRejectDialog();
-      showToast("Report rejected.", "warning");
+      await afterChange(data);
+      showToast("Report rejected. The submitter has been notified.", "warning");
     } catch (err) {
       closeRejectDialog();
       showToast(err.message, "error");
     }
   };
 
-  const handleDelete = (id) => {
-    if (!canDelete) {
-      showErrorDialog(
-        "Access Denied",
-        "Only superadmins can delete reports. Contact your superadmin if you need this action performed."
-      );
-      return;
+  // ── archive and exceptional deletion (FSR-REP-010) ─────────────────────────
+  // Normal use archives; it never deletes. Terminal reports also archive on their
+  // own after 90 days. Permanent deletion needs a reason, a retention period that
+  // has passed, no legal hold, and a SECOND Super Admin to approve.
+  const adminCall = async (path, { method = "POST", body, success }) => {
+    try {
+      const res = await fetch(`${API_BASE}/reports/${path}`, {
+        method,
+        headers: authHeaders(),
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.message || "The action failed.");
+      await afterChange(data._id ? data : null);
+      showToast(success);
+    } catch (err) {
+      showErrorDialog("Action not allowed", err.message);
     }
+  };
 
+  const denyUnlessSuper = (what) => {
+    if (canDelete) return false;
+    showErrorDialog("Access Denied", `Only a Super Admin can ${what}.`);
+    return true;
+  };
+
+  const canArchive = (report) => canDelete && !report.archived && report.status !== "pending";
+  const isDeletionRequester = (report) => String(report?.deletion?.requestedBy ?? "") === String(currentUserId() ?? "");
+
+  const handleArchive = (report) => {
+    if (denyUnlessSuper("archive reports")) return;
     setConfirmDialog({
       open: true,
-      title: "Delete report?",
-      message: "Delete this report? This cannot be undone.",
+      title: "Archive report?",
+      message: "Archive this report? It stays available, read-only, to the people who can see it. Files are kept.",
+      confirmLabel: "Archive",
+      confirmColor: "primary",
     });
-    confirmDialogAction.current = async () => {
-      try {
-        const res = await fetch(`${API_BASE}/reports/${id}`, {
-          method: "DELETE",
-          headers: authHeaders(),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.message || "Failed to delete report.");
-        setReports((prev) => prev.filter((r) => r.id !== id));
-        // Deleting a pending report also needs to shrink the sidebar badge.
-        notifyReportsChanged();
-        showToast("Report deleted.");
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    };
+    confirmDialogAction.current = () => adminCall(`${report.id}/archive`, { method: "PATCH", success: "Report archived." });
   };
+
+  const handleApproveDeletion = (report) => {
+    if (denyUnlessSuper("approve a deletion")) return;
+    if (isDeletionRequester(report)) {
+      showErrorDialog("Access Denied", "A different Super Admin must approve this deletion.");
+      return;
+    }
+    setConfirmDialog({
+      open: true,
+      title: "Permanently delete report?",
+      message: "This permanently deletes the report and all its files. The audit history is kept. This cannot be undone.",
+      confirmLabel: "Delete permanently",
+      confirmColor: "error",
+    });
+    confirmDialogAction.current = () => adminCall(`${report.id}/deletion-approve`, { success: "Report permanently deleted." });
+  };
+
+  const handleCancelDeletion = (report) => {
+    if (denyUnlessSuper("cancel a deletion request")) return;
+    adminCall(`${report.id}/deletion-cancel`, { success: "Deletion request cancelled." });
+  };
+
+  const handleReleaseHold = (report) => {
+    if (denyUnlessSuper("change a legal hold")) return;
+    adminCall(`${report.id}/legal-hold`, { method: "PATCH", body: { active: false }, success: "Legal hold released." });
+  };
+
+  // One reason dialog serves both "request deletion" and "place legal hold".
+  const [reasonDialog, setReasonDialog] = useState({ open: false, kind: "", reportId: null, reason: "", error: "" });
+  const openReasonDialog = (kind, report) => {
+    if (denyUnlessSuper(kind === "hold" ? "place a legal hold" : "request a deletion")) return;
+    setReasonDialog({ open: true, kind, reportId: report.id, reason: "", error: "" });
+  };
+  const closeReasonDialog = () => setReasonDialog({ open: false, kind: "", reportId: null, reason: "", error: "" });
+  const setReasonText = (reason) => setReasonDialog((d) => ({ ...d, reason, error: "" }));
+  const submitReasonDialog = async () => {
+    const reason = reasonDialog.reason.trim();
+    if (!reason) { setReasonDialog((d) => ({ ...d, error: "A reason is required." })); return; }
+    if (reason.length > REASON_MAX_LENGTH) { setReasonDialog((d) => ({ ...d, error: `The reason must be ${REASON_MAX_LENGTH} characters or fewer.` })); return; }
+    const { kind, reportId } = reasonDialog;
+    closeReasonDialog();
+    if (kind === "hold") {
+      await adminCall(`${reportId}/legal-hold`, { method: "PATCH", body: { active: true, reason }, success: "Legal hold placed." });
+    } else {
+      await adminCall(`${reportId}/deletion-request`, { body: { reason }, success: "Deletion requested. A second Super Admin must approve it." });
+    }
+  };
+
+  // ── correct a Pending report / resubmit a Rejected one (FSR-REP-012) ─────────
+  const emptyRevision = { open: false, mode: "", report: null, form: EMPTY_FORM, error: "", saving: false };
+  const [revisionDialog, setRevisionDialog] = useState(emptyRevision);
+  const openRevisionDialog = (mode, report) => {
+    setRevisionDialog({
+      open: true, mode, report, error: "", saving: false,
+      form: {
+        reportDetails: report.reportDetails ?? "",
+        clientId: report.client?._id ?? report.client?.id ?? "",
+        lineNumber: report.lineNumber ?? "", invoiceNumber: report.invoiceNumber ?? "",
+        poNumber: report.poNumber ?? "", waybillNumber: report.waybillNumber ?? "",
+      },
+    });
+  };
+  const closeRevisionDialog = () => setRevisionDialog(emptyRevision);
+  const setRevisionField = (name, value) =>
+    setRevisionDialog((d) => ({ ...d, error: "", form: { ...d.form, [name]: value } }));
+
+  const submitRevision = async (confirmDuplicates = false) => {
+    const { mode, report, form: f } = revisionDialog;
+    if (!f.reportDetails.trim()) { setRevisionDialog((d) => ({ ...d, error: "Report details are required." })); return; }
+    if (!f.clientId) { setRevisionDialog((d) => ({ ...d, error: "Please select a client." })); return; }
+    const tooLong = REF_FIELDS.find(({ name }) => f[name].trim().length > REF_MAX_LENGTH);
+    if (tooLong) { setRevisionDialog((d) => ({ ...d, error: `${tooLong.label} must be ${REF_MAX_LENGTH} characters or fewer.` })); return; }
+
+    setRevisionDialog((d) => ({ ...d, saving: true }));
+    try {
+      const res = await fetch(
+        mode === "edit" ? `${API_BASE}/reports/${report.id}` : `${API_BASE}/reports/${report.id}/resubmit`,
+        {
+          method: mode === "edit" ? "PATCH" : "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ ...f, ...(confirmDuplicates ? { confirmDuplicates: true } : {}) }),
+        }
+      );
+      const data = await safeJson(res);
+      if (res.status === 409 && data.code === "DUPLICATE_REFERENCE") {
+        setRevisionDialog((d) => ({ ...d, saving: false }));
+        askAboutDuplicates(data.message, () => submitRevision(true));
+        return;
+      }
+      if (!res.ok) throw new Error(data.message || "The change could not be saved.");
+      closeRevisionDialog();
+      showToast(mode === "edit" ? "Report corrected. Earlier values are kept in its history." : "Report resubmitted for review.");
+      await afterChange(mode === "edit" ? data : null);
+    } catch (err) {
+      setRevisionDialog((d) => ({ ...d, saving: false, error: err.message }));
+    }
+  };
+
+  // ── report details (FSR-REP-009) ───────────────────────────────────────────
+  const [detailsDialog, setDetailsDialog] = useState({ open: false, loading: false, report: null, error: "" });
+  const closeDetails = () => setDetailsDialog({ open: false, loading: false, report: null, error: "" });
+  const openDetails = async (reportOrId) => {
+    const id = typeof reportOrId === "string" ? reportOrId : reportOrId.id;
+    setDetailsDialog({ open: true, loading: true, report: null, error: "" });
+    try {
+      const res = await fetch(`${API_BASE}/reports/${encodeURIComponent(id)}`, { headers: authHeaders() });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.message || "Could not open the report.");
+      setDetailsDialog({ open: true, loading: false, report: normalizeReport(data), error: "" });
+    } catch (err) {
+      setDetailsDialog({ open: true, loading: false, report: null, error: err.message });
+    }
+  };
+
+  // A notification link (/reports?report=<id>) opens that report. The server
+  // still decides whether this person may see it.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("report");
+    if (id && canViewReports) openDetails(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const closeConfirmDialog = () => {
     setConfirmDialog({ open: false, title: "", message: "" });
@@ -485,7 +706,7 @@ export const useReportsPage = () => {
   // ---- attachment download handlers -----------------------------------------
 
   // Step 1: user clicks a file icon -> check permission, then ask to confirm.
-  const handleFileClick = (file) => {
+  const handleFileClick = (file, reportId) => {
     if (!canDownload) {
       showErrorDialog(
         "Access Denied",
@@ -493,7 +714,7 @@ export const useReportsPage = () => {
       );
       return;
     }
-    setDownloadDialog({ open: true, file });
+    setDownloadDialog({ open: true, file, reportId });
   };
 
   // Step 2: user confirms -> fetch the file as a blob and trigger a download.
@@ -501,16 +722,17 @@ export const useReportsPage = () => {
     // `name` is the original filename (what the user sees);
     // `storedName` is the unique name on the server's disk (used in the URL).
     const { name, storedName } = downloadDialog.file ?? {};
+    const { reportId } = downloadDialog;
     closeDownloadDialog();
 
-    if (!storedName) {
+    if (!storedName || !reportId) {
       showErrorDialog("File Not Available", "This attachment has no stored file to download.");
       return;
     }
 
     try {
       const res = await fetch(
-        `${API_BASE}/reports/files/${encodeURIComponent(storedName)}`,
+        `${API_BASE}/reports/${encodeURIComponent(reportId)}/files/${encodeURIComponent(storedName)}`,
         { headers: authBearer() } // the file route is auth-protected
       );
 
@@ -535,16 +757,32 @@ export const useReportsPage = () => {
     }
   };
 
-  // ---- gated export handler — admin/superadmin only -------------------------
-  const handleExport = () => {
+  // ---- CSV export (FSR-REP-011) ---------------------------------------------
+  // The server builds the file from the SAME status and search filters as the
+  // list, inside the caller's own record scope, and logs the export.
+  const handleExport = async () => {
     if (!canExport) {
-      showErrorDialog(
-        "Access Denied",
-        "Only administrators and superadmins can export data."
-      );
+      showErrorDialog("Access Denied", "You do not have permission to export reports. A Super Admin can grant it.");
       return;
     }
-    exportReportsCSV(filtered);
+    try {
+      const params = new URLSearchParams();
+      if (activeTab !== "all") params.set("status", activeTab);
+      if (search.trim()) params.set("q", search.trim());
+      const res = await fetch(`${API_BASE}/reports/export?${params}`, { headers: authBearer() });
+      if (!res.ok) throw new Error((await safeJson(res)).message || `Export failed (${res.status}).`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `zutrad_reports_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showErrorDialog("Export Failed", err.message);
+    }
   };
 
   // ---- public API returned to the UI component -----------------------------
@@ -589,7 +827,36 @@ export const useReportsPage = () => {
 
     // status actions
     handleApprove,
-    handleDelete,
+    handleWithdraw,
+    canApprove,
+    canReject,
+    canWithdraw,
+    canEdit,
+    canResubmit,
+    revisionDialog,
+    openRevisionDialog,
+    closeRevisionDialog,
+    setRevisionField,
+    submitRevision,
+    duplicateDialog,
+    closeDuplicateDialog,
+    confirmDuplicateDialog,
+    canArchive,
+    handleArchive,
+    handleApproveDeletion,
+    handleCancelDeletion,
+    handleReleaseHold,
+    isDeletionRequester,
+    reasonDialog,
+    openReasonDialog,
+    closeReasonDialog,
+    setReasonText,
+    submitReasonDialog,
+
+    // report details
+    detailsDialog,
+    openDetails,
+    closeDetails,
 
     // confirm dialog
     confirmDialog,
@@ -615,6 +882,7 @@ export const useReportsPage = () => {
     closeErrorDialog,
 
     // permissions
+    canViewReports,
     canCreateReport,
     canModerate,
     canExport,
