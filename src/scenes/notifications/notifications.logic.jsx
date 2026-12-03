@@ -119,10 +119,46 @@ export const applyNotificationSettings = (notifications, settings) => {
    which is what makes persisting read/dismissed state possible at all.
    ========================================================================= */
 
-// Report notifications (new submissions for reviewers, approvals and rejections
-// for submitters) are stored on the server, one row per recipient, and arrive
-// with the other stored notifications from GET /schedules/notifications. They are
-// no longer derived from the report list, which would show them twice.
+const buildReportNotifications = (notifications, reports = [], dateFormat) => {
+  reports.forEach((report) => {
+    const recordId = report._id ?? report.id;
+    const isPending = report.status === "pending";
+    const isApproved = report.status === "approved";
+    const isRejected = report.status === "rejected";
+
+    if (isPending) {
+      notifications.push({
+        id: `report-${recordId}`,
+        type: "report",
+        title: "Report Pending Approval",
+        message: `${report.reportDetails} (${report.client.companyName})`,
+        time: getTimeAgo(report.createdAt, dateFormat),
+        read: false,
+        createdAt: report.createdAt,
+      });
+    } else if (isApproved) {
+      notifications.push({
+        id: `report-${recordId}`,
+        type: "report",
+        title: "Report Approved",
+        message: `Report approved: ${report.reportDetails.substring(0, 60)}... (${report.client.companyName})`,
+        time: getTimeAgo(report.createdAt, dateFormat),
+        read: true,
+        createdAt: report.createdAt,
+      });
+    } else if (isRejected) {
+      notifications.push({
+        id: `report-${recordId}`,
+        type: "report",
+        title: "Report Rejected",
+        message: `Report rejected: ${report.reportDetails.substring(0, 60)}... (${report.client.companyName})`,
+        time: getTimeAgo(report.createdAt, dateFormat),
+        read: true,
+        createdAt: report.createdAt,
+      });
+    }
+  });
+};
 
 const buildMaintenanceNotifications = (notifications, maintenances = [], dateFormat) => {
   maintenances.forEach((maint) => {
@@ -230,9 +266,10 @@ const buildSignupNotifications = (notifications, signups = [], dateFormat) => {
   });
 };
 
-export const generateNotifications = ({ maintenances = [], supplies = [], storeItems = [], signups = [], scheduleNotifs = [] } = {}, dateFormat = "DD/MM/YYYY") => {
+export const generateNotifications = ({ reports = [], maintenances = [], supplies = [], storeItems = [], signups = [], scheduleNotifs = [] } = {}, dateFormat = "DD/MM/YYYY") => {
   const notifications = [];
 
+  buildReportNotifications(notifications, reports, dateFormat);
   buildMaintenanceNotifications(notifications, maintenances, dateFormat);
   buildSupplyNotifications(notifications, supplies, dateFormat);
   buildLowStockNotification(notifications, storeItems);
@@ -267,7 +304,8 @@ export const buildTypeConfig = (iconMap) => ({
    ========================================================================= */
 
 const fetchNotificationSources = async () => {
-  const [maintenanceRes, supplyRes, storeRes, signupsRes, scheduleRes] = await Promise.all([
+  const [reportsRes, maintenanceRes, supplyRes, storeRes, signupsRes, scheduleRes] = await Promise.all([
+    fetch(`${API_BASE}/reports`, { headers: authHeaders() }),
     fetch(`${API_BASE}/maintenance`, { headers: authHeaders() }),
     fetch(`${API_BASE}/supply`, { headers: authHeaders() }),
     fetch(`${API_BASE}/store`, { headers: authHeaders() }),
@@ -275,7 +313,8 @@ const fetchNotificationSources = async () => {
     fetch(`${API_BASE}/schedules/notifications`, { headers: authHeaders() }),
   ]);
 
-  const [maintenances, supplies, storeItems, signups, scheduleNotifs] = await Promise.all([
+  const [reports, maintenances, supplies, storeItems, signups, scheduleNotifs] = await Promise.all([
+    reportsRes.ok ? reportsRes.json() : [],
     maintenanceRes.ok ? maintenanceRes.json() : [],
     supplyRes.ok ? supplyRes.json() : [],
     storeRes.ok ? storeRes.json() : [],
