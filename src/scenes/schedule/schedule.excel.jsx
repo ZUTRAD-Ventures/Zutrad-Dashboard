@@ -9,9 +9,9 @@
 import { localDateKey } from "../../utils/businessDate";
 
 
-export const MAX_IMPORT_ROWS = 2000;
+export const MAX_IMPORT_ROWS = 500; // FSR-SCH-025
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024; // 5 MB
-export const ACCEPTED_EXT = [".xlsx", ".xls", ".csv"];
+export const ACCEPTED_EXT = [".xlsx", ".csv"];
 
 const TITLE_MIN = 3;
 const TITLE_MAX = 100;
@@ -82,7 +82,7 @@ const personName = (u) => `${u.firstName ?? ""} ${u.surname ?? ""}`.trim();
 export const parseScheduleFile = async (file, assignees = [], existing = []) => {
   const ext = "." + (file.name.split(".").pop() || "").toLowerCase();
   if (!ACCEPTED_EXT.includes(ext)) {
-    throw new Error("Unsupported file type. Please upload an .xlsx, .xls or .csv file.");
+    throw new Error("Unsupported file type. Please upload an .xlsx or .csv file.");
   }
   if (file.size > MAX_IMPORT_BYTES) {
     throw new Error("File is larger than 5 MB. Split it into smaller files and import them one at a time.");
@@ -241,7 +241,7 @@ export const downloadScheduleTemplate = async (assignees = []) => {
     ["Assigned To: a person's full name (First Surname, as shown in the app) or their email, as listed on the 'People' sheet."],
     ["Due Date: a real Excel date, or text as YYYY-MM-DD or DD/MM/YYYY. It cannot be in the past."],
     ["Rows with the same Title + person + Due Date as a pending task are flagged as possible duplicates."],
-    ["Only the first sheet is imported. Maximum 2,000 rows per file."],
+    ["Only the first sheet is imported. Maximum 500 rows and 5 MB per file. Rows with errors or duplicates are not imported, and the rest are saved together or not at all."],
   ]);
   help["!cols"] = [{ wch: 100 }];
 

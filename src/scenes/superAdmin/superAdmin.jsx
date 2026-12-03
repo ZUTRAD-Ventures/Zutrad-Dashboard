@@ -13,6 +13,7 @@ import {
   DialogActions,
   MenuItem,
   TextField,
+  Autocomplete,
 } from "@mui/material";
 import { tokens } from "../../theme";
 import Header from "../../components/Header";
@@ -36,6 +37,7 @@ import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
 import { useSuperAdminPage, pageLabel } from "../global/management.logic";
 import ClientImportDialog from "../global/clientImportDialog";
 import { useDateFormat } from "../settings/dateFormat.logic";
+import { getCurrentUser } from "../../utils/auth";
 
 /* =========================================================================
    STAT CARD — small presentational sub-component for the 4 stat tiles
@@ -185,7 +187,11 @@ const SuperAdminPage = () => {
     openClientImport,
     closeClientImport,
     handleClientImport,
+    statusTarget, statusBusy, requestStatusChange, closeStatusConfirm, confirmStatusChange,
+    importers, scopeChoices, scopeUserId, setScopeUserId, scopeDraft, setScopeDraft, scopeDirty, scopeSaving, saveScope,
   } = useSuperAdminPage();
+  const me = getCurrentUser();
+  const myId = String(me?._id ?? me?.id ?? "");
 
   const { formatDate } = useDateFormat();
 
@@ -747,6 +753,92 @@ const SuperAdminPage = () => {
       </SectionBox>
 
       {/* ----------------------------------------------------------------
+          ACCOUNT STATUS (FSR-SCH-028) — deactivate / reactivate
+          ---------------------------------------------------------------- */}
+      <SectionBox colors={colors} accentColor={colors.redAccent[500]}>
+        <SectionTitle
+          title="Account Status"
+          subtitle="Deactivated people keep their records but cannot be given new tasks. Admins are told about their Pending tasks so they can reassign or cancel them."
+          colors={colors}
+        />
+        {users.length === 0 ? (
+          <Typography fontSize="13px" color={colors.grey[400]}>No users yet.</Typography>
+        ) : (
+          <Stack spacing="8px">
+            {users.map((u) => {
+              const active = u.isActive !== false;
+              const isMe = String(u.id) === myId;
+              return (
+                <Box key={u.id} display="flex" alignItems="center" gap="12px" p="10px 14px" borderRadius="6px" backgroundColor={colors.primary[500]}>
+                  <Box flex={1} minWidth={0}>
+                    <Typography fontSize="13px" fontWeight={600} color={active ? colors.grey[100] : colors.grey[500]} sx={{ wordBreak: "break-word" }}>
+                      {u.firstName} {u.surname}{isMe ? " (you)" : ""}
+                    </Typography>
+                    <Typography fontSize="11.5px" color={colors.grey[500]} sx={{ wordBreak: "break-all" }}>{u.email} · {u.role}</Typography>
+                  </Box>
+                  <Chip size="small" label={active ? "Active" : "Deactivated"}
+                    sx={{ fontSize: "11px", fontWeight: 600, backgroundColor: active ? colors.greenAccent[800] : colors.redAccent[800], color: active ? colors.greenAccent[200] : colors.redAccent[200] }} />
+                  <Button size="small" variant="outlined" disabled={isMe && active}
+                    color={active ? "error" : "success"}
+                    onClick={() => requestStatusChange(u, !active)}
+                    sx={{ textTransform: "none", fontSize: "12px", minWidth: "96px" }}>
+                    {active ? "Deactivate" : "Reactivate"}
+                  </Button>
+                </Box>
+              );
+            })}
+          </Stack>
+        )}
+      </SectionBox>
+
+      {/* ----------------------------------------------------------------
+          SCHEDULE IMPORT SCOPE (FSR-SCH-025)
+          ---------------------------------------------------------------- */}
+      <SectionBox colors={colors} accentColor={colors.greenAccent[600]}>
+        <SectionTitle
+          title="Schedule Import Scope"
+          subtitle="Choose who an employee with the Schedule import permission may assign imported tasks to. They can always assign to themselves. Admins and Super Admins are not limited."
+          colors={colors}
+        />
+        {importers.length === 0 ? (
+          <Typography fontSize="13px" color={colors.grey[400]}>
+            Nobody has the Schedule import permission yet. Grant "schedule:import" in Permission Management first.
+          </Typography>
+        ) : (
+          <Box display="flex" flexDirection="column" gap="14px">
+            <TextField select label="Employee with import permission" value={scopeUserId}
+              onChange={(e) => setScopeUserId(e.target.value)} fullWidth size="small">
+              {importers.map((u) => (
+                <MenuItem key={u.id} value={u.id}>{u.firstName} {u.surname} ({u.role})</MenuItem>
+              ))}
+            </TextField>
+            {scopeUserId && (
+              <>
+                <Autocomplete
+                  multiple size="small" disableCloseOnSelect
+                  options={scopeChoices.filter((u) => u.id !== scopeUserId)}
+                  value={scopeChoices.filter((u) => scopeDraft.includes(u.id))}
+                  getOptionLabel={(u) => `${u.firstName} ${u.surname}`}
+                  isOptionEqualToValue={(a, b) => a.id === b.id}
+                  onChange={(_, v) => setScopeDraft(v.map((u) => u.id))}
+                  renderInput={(params) => <TextField {...params} label="May assign imported tasks to" placeholder="Search people" />}
+                />
+                <Typography fontSize="11.5px" color={colors.grey[500]}>
+                  Only approved, active people can be added. Someone who is deactivated later is refused at import time.
+                </Typography>
+                <Box display="flex" justifyContent="flex-end">
+                  <Button variant="contained" color="secondary" disabled={!scopeDirty || scopeSaving} onClick={saveScope}
+                    sx={{ textTransform: "none", fontWeight: 600, px: "24px" }}>
+                    {scopeSaving ? "Saving…" : "Save scope"}
+                  </Button>
+                </Box>
+              </>
+            )}
+          </Box>
+        )}
+      </SectionBox>
+
+      {/* ----------------------------------------------------------------
           ADD CLIENT
           ---------------------------------------------------------------- */}
       <SectionBox colors={colors} accentColor={colors.grey[500]}>
@@ -848,6 +940,22 @@ const SuperAdminPage = () => {
               ? `${confirmAction?.user?.firstName} ${confirmAction?.user?.surname} will gain unrestricted super administrator access, including the ability to manage other administrators. This cannot currently be undone from this panel. Continue?`
               : `${confirmAction?.user?.firstName} ${confirmAction?.user?.surname} will gain full administrator access, with every page granted by default. Continue?`
             : `${confirmAction?.user?.firstName} ${confirmAction?.user?.surname} will lose administrator access immediately and be set to ${confirmAction?.targetRole || "the selected role"}, with no page permissions. Continue?`
+        }
+      />
+
+      {/* confirm dialog — deactivate / reactivate */}
+      <ConfirmDialog
+        open={!!statusTarget}
+        onClose={closeStatusConfirm}
+        onConfirm={confirmStatusChange}
+        colors={colors}
+        tone={statusTarget?.isActive ? "info" : "danger"}
+        title={statusTarget?.isActive ? "Reactivate account" : "Deactivate account"}
+        confirmLabel={statusBusy ? "Working…" : statusTarget?.isActive ? "Reactivate" : "Deactivate"}
+        message={
+          statusTarget?.isActive
+            ? `${statusTarget?.user?.firstName} ${statusTarget?.user?.surname} can be given new tasks again.`
+            : `${statusTarget?.user?.firstName} ${statusTarget?.user?.surname} will no longer be assignable. Their records are kept, and Admins will be told about any Pending tasks so they can be reassigned or cancelled. Continue?`
         }
       />
 

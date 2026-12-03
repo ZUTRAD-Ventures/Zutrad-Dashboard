@@ -52,7 +52,14 @@ export const useLogin = ({ onLogin }) => {
   // ── form state ──────────────────────────────────────────────────────────────
   const [form, setForm]                     = useState({ email: "", password: "" });
   const [showPassword, setShowPassword]     = useState(false);
-  const [error, setError]                   = useState("");
+  // A person who was signed out because their account was deactivated sees why.
+  const [error, setError]                   = useState(() => {
+    try {
+      const notice = sessionStorage.getItem("authNotice");
+      if (notice) { sessionStorage.removeItem("authNotice"); return notice; }
+    } catch { /* storage unavailable */ }
+    return "";
+  });
   const [loading, setLoading]               = useState(false);
 
   // ── rate-limit / lockout state ─────────────────────────────────────────────

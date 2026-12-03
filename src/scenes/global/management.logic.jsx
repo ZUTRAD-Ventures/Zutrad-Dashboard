@@ -42,16 +42,10 @@ const describeError = async (res) => {
 // "administrator" is included here only for the super admin view, where it's
 // used as a stand-in for "grant the administrator role" inside the same
 // permission picker — see AVAILABLE_PAGES_SUPER below.
-// "reports" opens the Reports page; "reportSubmit" is the separate permission
-// to submit reports. Keep in sync with ALL_PAGES in the backend routes/auth.js.
-export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports", "reportSubmit"];
-// "reportExport" lets staff export their own reports to CSV (FSR-REP-011). Only a
-// Super Admin can grant it, so it is offered in the Super Admin picker only.
-export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "reportExport", "administrator"];
-
-// Friendly names for the permission pickers (falls back to the raw key).
-export const PAGE_LABELS = { reports: "reports", reportSubmit: "report submission", reportExport: "report export" };
-export const pageLabel = (page) => PAGE_LABELS[page] ?? page;
+export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports"];
+// "schedule:import" and "schedule:export" are special Schedule grants (FSR-SCH-024 /
+// 025). Only a Super Admin can give or take them, so they appear only in this list.
+export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "administrator"];
 
 // Roles a super admin can demote an administrator into. Kept separate from
 // ALLOWED_SIGNUP_ROLES on the backend conceptually, but currently the same
@@ -239,6 +233,8 @@ const useUserManagementBase = ({ availablePages }) => {
             role:         u.role,
             permissions:  u.permissions || [],
             isFirstLogin: !!u.isFirstLogin,
+            isActive:     u.isActive !== false,        // false = deactivated (FSR-SCH-028)
+            scheduleScope: (u.scheduleScope || []).map(String), // who this person may assign to when importing (FSR-SCH-025)
           }))
         );
       } catch (err) {
@@ -827,7 +823,86 @@ export const useSuperAdminPage = () => {
     setConfirmAction(null);
   };
 
+  // ── account status (FSR-SCH-028) ─────────────────────────────────────────
+  // PATCH /auth/users/:id/active. Records are kept; a deactivated person can't
+  // be given new tasks and Admins are told about their Pending ones.
+  const [statusTarget, setStatusTarget] = useState(null); // { user, isActive }
+  const [statusBusy, setStatusBusy] = useState(false);
+  const requestStatusChange = (user, isActive) => setStatusTarget({ user, isActive });
+  const closeStatusConfirm = () => { if (!statusBusy) setStatusTarget(null); };
+  const confirmStatusChange = async () => {
+    if (!statusTarget) return;
+    const { user, isActive } = statusTarget;
+    setStatusBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/auth/users/${user.id}/active`, {
+        method: "PATCH", headers: authHeaders(), body: JSON.stringify({ isActive }),
+      });
+      if (!res.ok) throw new Error(await describeError(res));
+      const data = await res.json();
+      base.setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, isActive: data.user?.isActive !== false } : u)));
+      const who = `${user.firstName} ${user.surname}`;
+      showToast(
+        isActive
+          ? `${who} is active again.`
+          : data.pendingTasks > 0
+            ? `${who} was deactivated. Admins were told about ${data.pendingTasks} Pending task${data.pendingTasks === 1 ? "" : "s"} to reassign or cancel.`
+            : `${who} was deactivated.`,
+        isActive ? "success" : "warning"
+      );
+      setStatusTarget(null);
+    } catch (err) {
+      console.error("Account status change failed:", err);
+      showToast(String(err.message || "").replace(/^HTTP \d+ — /, "") || "Could not change the account status.", "error");
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  // ── Schedule import scope (FSR-SCH-025) ──────────────────────────────────
+  // Who an import-permitted employee may assign tasks to. Admins and Super
+  // Admins are never limited, so only other roles appear here. PUT /schedules/access/:id
+  const importers = users.filter((u) => u.role !== "superadmin" && u.role !== "administrator" && u.permissions.includes("schedule:import"));
+  const scopeChoices = users.filter((u) => u.isActive !== false);
+  const [scopeUserId, setScopeUserIdState] = useState("");
+  const [scopeDraft, setScopeDraft] = useState([]); // user ids
+  const [scopeSaving, setScopeSaving] = useState(false);
+  const setScopeUserId = (id) => {
+    setScopeUserIdState(id);
+    const u = users.find((x) => x.id === id);
+    setScopeDraft(u ? [...u.scheduleScope] : []);
+  };
+  const scopeDirty = (() => {
+    const u = users.find((x) => x.id === scopeUserId);
+    if (!u) return false;
+    const a = [...u.scheduleScope].sort().join("|"), b = [...scopeDraft].sort().join("|");
+    return a !== b;
+  })();
+  const saveScope = async () => {
+    const u = users.find((x) => x.id === scopeUserId);
+    if (!u) { showToast("Choose a person first.", "warning"); return; }
+    setScopeSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/schedules/access/${u.id}`, {
+        method: "PUT", headers: authHeaders(), body: JSON.stringify({ scope: scopeDraft }),
+      });
+      if (!res.ok) throw new Error(await describeError(res));
+      const data = await res.json();
+      const saved = (data.scope || []).map(String);
+      base.setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, scheduleScope: saved } : x)));
+      setScopeDraft(saved);
+      showToast(`${u.firstName} ${u.surname} can now import tasks for ${saved.length} other ${saved.length === 1 ? "person" : "people"} (and themselves).`);
+    } catch (err) {
+      console.error("Saving the import scope failed:", err);
+      showToast(String(err.message || "").replace(/^HTTP \d+ — /, "") || "Could not save the import scope.", "error");
+    } finally {
+      setScopeSaving(false);
+    }
+  };
+
   return {
+    statusTarget, statusBusy, requestStatusChange, closeStatusConfirm, confirmStatusChange,
+    importers, scopeChoices, scopeUserId, setScopeUserId, scopeDraft, setScopeDraft, scopeDirty, scopeSaving, saveScope,
     toast, closeToast,
     users, loadingUsers, adminCount, engineerCount, otherCount,
     loadingSignups,

@@ -194,17 +194,22 @@ const buildLowStockNotification = (notifications, storeItems = []) => {
 // Schedule notifications are stored on the server (one row per person per event),
 // so they come straight from GET /schedules/notifications. `link` opens the task;
 // the server still checks the person may see it.
+// FSR-SCH-029: the read flag is stored on the server, so it persists across
+// browsers and devices. When the person can no longer open the task the server
+// sends no link and generic text (`restricted`), so nothing out of scope shows.
+const SCHEDULE_ID_PREFIX = "schedule-";
+const isScheduleNotifId = (id) => typeof id === "string" && id.startsWith(SCHEDULE_ID_PREFIX);
+
 const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
   rows.forEach((n) => {
     notifications.push({
-      id: `schedule-${n._id}`,
-      // Stored report notifications (e.g. a rejection) follow the Reports toggle.
-      type: n.type === "report" ? "report" : "schedule",
+      id: `${SCHEDULE_ID_PREFIX}${n._id}`,
+      type: "schedule",
       title: n.title,
       message: n.message,
-      link: n.link || "",
+      link: n.restricted ? "" : n.link || "",
       time: getTimeAgo(n.createdAt, dateFormat),
-      read: false,
+      read: !!n.read,
       createdAt: n.createdAt,
     });
   });
@@ -275,10 +280,11 @@ const fetchNotificationSources = async () => {
     supplyRes.ok ? supplyRes.json() : [],
     storeRes.ok ? storeRes.json() : [],
     signupsRes.ok ? signupsRes.json() : [],
-    scheduleRes.ok ? scheduleRes.json() : [],
+    scheduleRes.ok ? scheduleRes.json() : { items: [] },
   ]);
 
-  return { maintenances, supplies, storeItems, signups, scheduleNotifs };
+  // The schedule inbox answers { items, unreadCount }.
+  return { reports, maintenances, supplies, storeItems, signups, scheduleNotifs: scheduleNotifs.items ?? scheduleNotifs };
 };
 
 // Fetches everything, builds the feed, applies this user's notification
@@ -292,7 +298,21 @@ export const loadUserNotifications = async (userId, settings) => {
   const { readIds, dismissedIds } = loadNotifState(userId);
   return filtered
     .filter((n) => !dismissedIds.includes(n.id))
-    .map((n) => (readIds.includes(n.id) ? { ...n, read: true } : n));
+    // Schedule notifications keep their read state on the server; only the
+    // other kinds fall back to this browser's saved read ids.
+    .map((n) => (!isScheduleNotifId(n.id) && readIds.includes(n.id) ? { ...n, read: true } : n));
+};
+
+// Persist "read" for stored (schedule) notifications on the server.
+const markScheduleReadOnServer = async (id) => {
+  const res = await fetch(`${API_BASE}/schedules/notifications/${id.slice(SCHEDULE_ID_PREFIX.length)}/read`, {
+    method: "PATCH", headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error("Could not save the read status. Please try again.");
+};
+const markAllScheduleReadOnServer = async () => {
+  const res = await fetch(`${API_BASE}/schedules/notifications/read-all`, { method: "PATCH", headers: authHeaders() });
+  if (!res.ok) throw new Error("Could not save the read status. Please try again.");
 };
 
 /* =========================================================================
@@ -348,6 +368,7 @@ export const useNotificationsPage = () => {
   // ── mark all read — persists every currently visible id as read for
   //    this user only ──────────────────────────────────────────────────────
   const markAllRead = () => {
+    markAllScheduleReadOnServer().catch((err) => setError(err.message));
     setNotifications((prev) => {
       const next = prev.map((n) => ({ ...n, read: true }));
       const { dismissedIds } = loadNotifState(userId);
@@ -360,6 +381,7 @@ export const useNotificationsPage = () => {
 
   // ── mark one read — persists just that id for this user ────────────────
   const markRead = (id) => {
+    if (isScheduleNotifId(id)) markScheduleReadOnServer(id).catch((err) => setError(err.message));
     setNotifications((prev) => {
       const next = prev.map((n) => (n.id === id ? { ...n, read: true } : n));
       const { readIds, dismissedIds } = loadNotifState(userId);
