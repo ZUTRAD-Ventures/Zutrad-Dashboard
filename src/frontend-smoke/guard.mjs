@@ -1,0 +1,15 @@
+import fs from "node:fs"; import assert from "node:assert/strict";
+const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+let assigned = null, next;
+globalThis.localStorage = store(); globalThis.sessionStorage = store();
+globalThis.window = { fetch: async () => next, location: { assign: (u) => { assigned = u; } } };
+const mk = (status, body) => ({ status, clone() { return this; }, json: async () => body });
+const src = fs.readFileSync("guard.js", "utf8"); const G = new Function(src + "; return G;")();
+localStorage.setItem("token", "t"); localStorage.setItem("user", "{}");
+G.installDeactivationGuard();
+next = mk(200, {}); await window.fetch("/x"); assert.equal(localStorage.getItem("token"), "t");
+next = mk(403, { message: "Admin access required." }); await window.fetch("/x"); assert.equal(localStorage.getItem("token"), "t", "ordinary 403 untouched");
+next = mk(403, { code: "ACCOUNT_DEACTIVATED", message: "This account has been deactivated." }); await window.fetch("/x");
+assert.equal(localStorage.getItem("token"), null); assert.equal(localStorage.getItem("user"), null);
+assert.equal(sessionStorage.getItem("authNotice"), "This account has been deactivated."); assert.equal(assigned, "/login");
+console.log("guard ok: only a deactivation 403 signs the person out, with the reason shown on the login page");
