@@ -506,7 +506,6 @@ export const useAdminPage = () => {
 
   const selectedRemoveUser = nonAdminUsers.find((u) => u.id === removeUserId);
   const removablePages = (selectedRemoveUser?.permissions || []).filter((p) => {
-    if (p === "reportExport") return false; // only a Super Admin can change it
     if (selectedRemoveUser?.role === "receptionist" && p === "maintenance") return false;
     return true;
   });
