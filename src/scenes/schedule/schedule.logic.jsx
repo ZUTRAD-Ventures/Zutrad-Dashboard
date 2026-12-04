@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { getToken, getCurrentUser, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { parseScheduleFile, downloadScheduleTemplate } from "./schedule.excel";
 import { localDateKey, setBusinessTimezone } from "../../utils/businessDate";
+import { chipPairs } from "./schedule.a11y";
 
 const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
@@ -234,11 +235,13 @@ export const isVisible = (s, now = new Date()) => {
 
 // Colours keyed by display state, mirroring statusStyles in reports.logic.
 export const statusStyles = (state, colors) => {
-  if (state === "completed") return { bg: colors.greenAccent[700], text: colors.greenAccent[300], border: colors.greenAccent[600] };
-  if (state === "cancelled") return { bg: colors.grey[800], text: colors.grey[300], border: colors.grey[600] };
-  if (state === "awaiting") return { bg: colors.blueAccent[700], text: colors.blueAccent[200], border: colors.blueAccent[400] };
-  if (state === "overdue") return { bg: colors.redAccent[700], text: colors.redAccent[300], border: colors.redAccent[500] };
-  return { bg: colors.blueAccent[700], text: colors.blueAccent[200], border: colors.blueAccent[500] };
+  // NFSR-SCH-010: every chip's text meets WCAG AA contrast (4.5:1) in both themes.
+  const pairs = chipPairs(colors);
+  if (state === "completed") return { ...pairs.completed, border: colors.greenAccent[600] };
+  if (state === "cancelled") return { ...pairs.cancelled, border: colors.grey[600] };
+  if (state === "awaiting") return { ...pairs.pending, border: colors.blueAccent[400] };
+  if (state === "overdue") return { ...pairs.overdue, border: colors.redAccent[500] };
+  return { ...pairs.pending, border: colors.blueAccent[500] };
 };
 
 export const getDisplayState = (s, now = new Date()) =>
@@ -291,11 +294,31 @@ export const assigneeIdOf = (s) => String(s.assignedTo?._id ?? s.assignedTo?.id 
    API LAYER — real calls documented in the guide above.
    ========================================================================= */
 
+// NFSR-SCH-004: a change is reported as saved or failed. The server answers a
+// transition within about two seconds (it rolls back and says so if it cannot). If
+// NO answer arrives at all, the outcome is honestly "unknown": we say so and tell the
+// person to check, instead of claiming either result.
+const WRITE_TIMEOUT_MS = 12000;
+const UNKNOWN_OUTCOME = "No answer came back from the server, so we can't tell whether this was saved. Reload the page to check before trying again.";
+
 const apiFetch = async (path, options = {}) => {
-  const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders(), ...options });
+  const isWrite = options.method && options.method !== "GET";
+  const controller = isWrite ? new AbortController() : null;
+  const timer = isWrite ? setTimeout(() => controller.abort(), WRITE_TIMEOUT_MS) : null;
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { headers: authHeaders(), ...(controller ? { signal: controller.signal } : {}), ...options });
+  } catch (cause) {
+    const err = new Error(isWrite ? UNKNOWN_OUTCOME : "Couldn't reach the server. Check your connection and try again.");
+    err.status = 0; err.unknownOutcome = !!isWrite; err.cause = cause;
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.message || `Request failed (HTTP ${res.status}).`);
+    err.timedOut = !!data.timedOut; // the server gave up in time and saved nothing
     err.status = res.status;
     err.errors = data.errors || null; // field-level messages, when the server sends them
     err.conflict = !!data.conflict; // the task changed after it was opened
@@ -479,11 +502,14 @@ export const useSchedulePage = () => {
     setLoading(true);
     setLoadError("");
     try {
-      const cfg = await api.config().catch(() => null);
-      const [list, users, proposed, cancelReqs] = await Promise.all([
+      // NFSR-SCH-003: every request starts at once (the first page used to wait for
+      // the settings request before asking for the tasks).
+      const cfgRequest = api.config().catch(() => null);
+      const [cfg, list, users, proposed, cancelReqs] = await Promise.all([
+        cfgRequest,
         api.list(),
         // Assignee list failing must not block viewing schedules. Admins and importers.
-        canManage || cfg?.canImport ? api.assignees().catch(() => []) : Promise.resolve([]),
+        canManage ? api.assignees().catch(() => []) : cfgRequest.then((c) => (c?.canImport ? api.assignees().catch(() => []) : [])),
         canManage ? api.corrections().catch(() => []) : Promise.resolve([]),
         canManage ? api.cancellations().catch(() => []) : Promise.resolve([]),
       ]);

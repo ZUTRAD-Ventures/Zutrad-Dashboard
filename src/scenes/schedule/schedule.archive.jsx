@@ -12,6 +12,7 @@ import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import Inventory2OutlinedIcon from "@mui/icons-material/Inventory2Outlined";
 import { tokens } from "../../theme";
+import { readableColors } from "./schedule.a11y";
 import { getToken } from "../../utils/auth";
 import { useDateFormat } from "../settings/dateFormat.logic";
 import { PAGE_SIZES, DEFAULT_PAGE_SIZE, fullName, setArchiveDays } from "./schedule.logic";
@@ -36,7 +37,7 @@ const HISTORY_TITLES = {
   replacement_created: "Replacement task created",
 };
 
-const ArchiveRow = ({ t, colors, canSeeCorrections, formatDate, formatDateTime }) => {
+const ArchiveRow = ({ t, colors, a11y, canSeeCorrections, formatDate, formatDateTime }) => {
   const [open, setOpen] = useState(false);
   const [hist, setHist] = useState({ loading: false, error: "", events: null });
   const loadHistory = async () => {
@@ -53,13 +54,13 @@ const ArchiveRow = ({ t, colors, canSeeCorrections, formatDate, formatDateTime }
   const border = cancelled ? colors.grey[600] : colors.greenAccent[600];
   const log = t.submissionLog ?? [];
   const corrs = t.corrections ?? [];
-  const line = { color: colors.grey[400], fontSize: "12px", mt: "4px" };
+  const line = { color: a11y.muted, fontSize: "12px", mt: "4px" };
   return (
     <Box backgroundColor={colors.primary[400]} borderRadius="6px" borderLeft={`4px solid ${border}`} overflow="hidden">
       <Box display="flex" alignItems="center" gap="12px" p="12px 16px" sx={{ cursor: "pointer" }} onClick={() => setOpen((o) => !o)}>
         <Box flex={1} minWidth={0}>
           <Typography color={colors.grey[100]} fontWeight="700" fontSize="14px" sx={{ wordBreak: "break-word" }}>{t.title}</Typography>
-          <Typography color={colors.grey[500]} fontSize="12px">
+          <Typography color={a11y.muted} fontSize="12px">
             {fullName(t.assignedTo)} · due {formatDate(t.dueDate)} · {cancelled ? "cancelled" : "completed"} {formatDate(closedAt)}
           </Typography>
         </Box>
@@ -98,7 +99,7 @@ const ArchiveRow = ({ t, colors, canSeeCorrections, formatDate, formatDateTime }
             <Button size="small" onClick={loadHistory} disabled={hist.loading} sx={{ textTransform: "none", fontSize: "12px", p: 0 }}>
               {hist.events ? "Refresh full history" : hist.loading ? "Loading history…" : "Show full history"}
             </Button>
-            {hist.error && <Typography sx={{ ...line, color: colors.redAccent[300] }}>{hist.error}</Typography>}
+            {hist.error && <Typography sx={{ ...line, color: a11y.danger }}>{hist.error}</Typography>}
             {(hist.events ?? []).map((ev, i) => (
               <Typography key={i} sx={line}>
                 {formatDateTime(ev.at)} · {HISTORY_TITLES[ev.type] ?? ev.type}{ev.actor ? ` · ${ev.actor.name}` : ""}{ev.reason ? ` — ${ev.reason}` : ""}
@@ -125,6 +126,7 @@ const ArchiveRow = ({ t, colors, canSeeCorrections, formatDate, formatDateTime }
 const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysChange }) => {
   const theme = useTheme();
   const colors = tokens(theme.palette.mode);
+  const a11y = readableColors(colors);
   const { formatDate, formatDateTime } = useDateFormat();
 
   const [q, setQ] = useState("");
@@ -190,7 +192,7 @@ const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysCh
   const field = { "& .MuiOutlinedInput-root": { backgroundColor: colors.primary[400], fontSize: "13px" } };
   return (
     <Box mt="24px">
-      <Typography color={colors.grey[500]} fontSize="12px" mb="12px">
+      <Typography color={a11y.muted} fontSize="12px" mb="12px">
         Read-only history of completed and cancelled tasks older than {archiveDays} day{archiveDays === 1 ? "" : "s"}.
         {canManage ? "" : " You can only see your own archived tasks."}
       </Typography>
@@ -211,8 +213,8 @@ const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysCh
 
       <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap mb="16px">
         <TextField
-          size="small" placeholder="Search title, description, person…" value={q} onChange={(e) => change(setQ)(e.target.value)}
-          InputProps={{ startAdornment: <SearchOutlinedIcon sx={{ color: colors.grey[400], mr: "6px", fontSize: "18px" }} /> }}
+          size="small" placeholder="Search title, description, person…" inputProps={{ "aria-label": "Search archived tasks" }} value={q} onChange={(e) => change(setQ)(e.target.value)}
+          InputProps={{ startAdornment: <SearchOutlinedIcon sx={{ color: a11y.muted, mr: "6px", fontSize: "18px" }} /> }}
           sx={{ width: { xs: "100%", sm: 260 }, ...field }}
         />
         <TextField select size="small" label="Status" value={status} onChange={(e) => change(setStatus)(e.target.value)} sx={{ minWidth: 140, ...field }}>
@@ -229,7 +231,7 @@ const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysCh
         <TextField size="small" type="date" label="Due from" value={from} onChange={(e) => change(setFrom)(e.target.value)} InputLabelProps={{ shrink: true }} error={rangeBad} sx={{ width: 160, ...field }} />
         <TextField size="small" type="date" label="Due to" value={to} onChange={(e) => change(setTo)(e.target.value)} InputLabelProps={{ shrink: true }} error={rangeBad}
           helperText={rangeBad ? "Must not be before 'Due from'" : ""} sx={{ width: 160, ...field }} />
-        <Typography color={colors.grey[500]} fontSize="12px">{data.total} {data.total === 1 ? "result" : "results"}</Typography>
+        <Typography color={a11y.muted} fontSize="12px">{data.total} {data.total === 1 ? "result" : "results"}</Typography>
       </Stack>
 
       <Box display="flex" flexDirection="column" gap="10px">
@@ -240,11 +242,11 @@ const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysCh
         ) : data.items.length === 0 ? (
           <Box py="50px" display="flex" flexDirection="column" alignItems="center" backgroundColor={colors.primary[400]} borderRadius="6px">
             <Inventory2OutlinedIcon sx={{ fontSize: 40, color: colors.grey[600] }} />
-            <Typography color={colors.grey[500]} fontSize="14px" mt="10px">No archived tasks found</Typography>
+            <Typography color={a11y.muted} fontSize="14px" mt="10px">No archived tasks found</Typography>
           </Box>
         ) : (
           data.items.map((t) => (
-            <ArchiveRow key={t._id} t={t} colors={colors} canSeeCorrections={canManage} formatDate={formatDate} formatDateTime={formatDateTime} />
+            <ArchiveRow key={t._id} t={t} colors={colors} a11y={a11y} canSeeCorrections={canManage} formatDate={formatDate} formatDateTime={formatDateTime} />
           ))
         )}
       </Box>
