@@ -10,7 +10,7 @@
 // 21-day archive job) is documented at the top of schedule.logic.jsx.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Box, Typography, useTheme, Button, TextField, MenuItem, Collapse,
   IconButton, Chip, Snackbar, Alert, Stack, Divider, CircularProgress,
@@ -19,6 +19,7 @@ import {
   LinearProgress, FormControlLabel, Checkbox, TablePagination,
 } from "@mui/material";
 import { tokens } from "../../theme";
+import { readableColors, firstInvalidFieldId } from "./schedule.a11y";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
@@ -48,8 +49,13 @@ import {
   DAY_LABELS,
 } from "./schedule.logic";
 
+// visually hidden but read by screen readers (live-region text)
+const visuallyHidden = { border: 0, clip: "rect(0 0 0 0)", height: "1px", margin: "-1px", overflow: "hidden", padding: 0, position: "absolute", whiteSpace: "nowrap", width: "1px" };
+
 /* ── StatCard (same shape as Reports/Supply) ─────────────────────────────── */
-const StatCard = ({ icon, label, value, accent, colors }) => (
+const StatCard = ({ icon, label, value, accent, colors }) => {
+  const a11y = readableColors(colors);
+  return (
   <Box
     display="flex" alignItems="center" gap="12px" px="18px" py="12px"
     backgroundColor={colors.primary[400]} borderRadius="6px"
@@ -58,22 +64,26 @@ const StatCard = ({ icon, label, value, accent, colors }) => (
     <Box color={accent} display="flex">{icon}</Box>
     <Box>
       <Typography fontSize="20px" fontWeight="700" color={colors.grey[100]} lineHeight={1}>{value}</Typography>
-      <Typography fontSize="11px" color={colors.grey[400]} mt="2px">{label}</Typography>
+      <Typography fontSize="11px" color={a11y.muted} mt="2px">{label}</Typography>
     </Box>
   </Box>
-);
+  );
+};
 
 /* ── Small labelled value used in each card's detail grid ────────────────── */
-const Meta = ({ label, children, colors }) => (
+const Meta = ({ label, children, colors }) => {
+  const a11y = readableColors(colors);
+  return (
   <Box minWidth={0}>
-    <Typography fontSize="11px" color={colors.grey[500]} sx={{ textTransform: "uppercase", letterSpacing: "0.05em" }}>
+    <Typography fontSize="11px" color={a11y.muted} sx={{ textTransform: "uppercase", letterSpacing: "0.05em" }}>
       {label}
     </Typography>
     <Typography fontSize="13px" color={colors.grey[100]} fontWeight={500} sx={{ wordBreak: "break-word" }}>
       {children}
     </Typography>
   </Box>
-);
+  );
+};
 
 // FSR-SCH-013: "On time" or "N calendar days late". Judged by when staff submitted
 // against the deadline then in force; the approval time never changes it.
@@ -101,6 +111,8 @@ const EVENT_TITLES = {
 const SchedulePage = () => {
   const theme = useTheme();
   const colors = tokens(theme.palette.mode);
+  // NFSR-SCH-010: text colours that meet WCAG AA contrast (4.5:1) in both themes.
+  const a11y = readableColors(colors);
 
   const {
     visible, filtered, paged, counts, tabCounts, assignees, loading, loadError, fetchSchedules,
@@ -109,7 +121,7 @@ const SchedulePage = () => {
     page, setPage, pageSize, setPageSize,
     formOpen, setFormOpen, form, formError, submitting,
     handleChange, handleSubmit, handleCancelForm,
-    importState, importParsing, importing, importProgress, importSummary,
+    importState, importParsing, importing, importSummary,
     canExport, exportOpen, exportForm, exporting, exportError, openExport, closeExport, handleExportChange, handleExport,
     isSuper, calOpen, calForm, calLoading, calSaving, calError, newHoliday, setNewHoliday,
     openCalendar, closeCalendar, handleCalChange, toggleCalDay, addHoliday, removeHoliday, saveCalendar,
@@ -132,6 +144,25 @@ const SchedulePage = () => {
     return u ? fullName(u) : "";
   };
 
+  // What a screen-reader user hears after a change (polite live region above).
+  const announcement = loading
+    ? "Loading schedules"
+    : corrSubmitting
+      ? "Sending the correction for approval"
+      : toast.open ? toast.message : `${filtered.length} ${filtered.length === 1 ? "task" : "tasks"} shown`;
+
+  // WCAG 3.3.1: after "Send for approval" fails validation, focus goes to the first
+  // field with an error (the person just pressed the button, so this is expected).
+  const submittedOnce = useRef(false);
+  useEffect(() => {
+    if (!corrTarget) { submittedOnce.current = false; return; }
+    if (!submittedOnce.current) return;
+    const id = firstInvalidFieldId(corrFieldErrors, ["title", "description", "assignedTo", "dueDate", "reason"], "corr-");
+    if (id) document.getElementById(id)?.focus();
+    else if (corrError) document.getElementById("corr-error")?.focus();
+  }, [corrFieldErrors, corrError, corrTarget]);
+  const sendCorrection = () => { submittedOnce.current = true; submitCorrection(); };
+
   const stateIcon = {
     completed: <TaskAltOutlinedIcon sx={{ fontSize: 14 }} />,
     overdue: <WarningAmberOutlinedIcon sx={{ fontSize: 14 }} />,
@@ -144,16 +175,25 @@ const SchedulePage = () => {
   const subtitle = canManage ? "Task Assignments & Accountability" : "Your assigned tasks";
 
   return (
-    <Box m="20px">
+    <Box
+      m="20px" component="section" aria-label="Schedule"
+      sx={{
+        // WCAG 2.4.7 / 2.4.11: a clearly visible focus ring that is not hidden by the sticky top bar
+        "& :focus-visible": { outline: `3px solid ${a11y.link}`, outlineOffset: "2px" },
+        "& [id^='task-']": { scrollMarginTop: "90px" },
+      }}
+    >
       <Header title="SCHEDULE" subtitle={subtitle} />
+      {/* WCAG 4.1.3: save results, loading and result counts are announced without moving focus */}
+      <Box role="status" aria-live="polite" aria-atomic="true" sx={visuallyHidden}>{announcement}</Box>
 
       {/* STATS BAR */}
       <Stack direction="row" mt="24px" flexWrap="wrap" gap="12px">
-        <StatCard icon={<EventNoteOutlinedIcon />} label="Total Tasks" value={counts.all} accent={colors.grey[400]} colors={colors} />
+        <StatCard icon={<EventNoteOutlinedIcon />} label="Total Tasks" value={counts.all} accent={a11y.muted} colors={colors} />
         <StatCard icon={<PendingOutlinedIcon />} label="Pending" value={counts.pending} accent={colors.blueAccent[400]} colors={colors} />
-        <StatCard icon={<WarningAmberOutlinedIcon />} label="Overdue" value={counts.overdue} accent={counts.overdue > 0 ? colors.redAccent[400] : colors.grey[500]} colors={colors} />
-        <StatCard icon={<TaskAltOutlinedIcon />} label="Completed" value={counts.completed} accent={colors.greenAccent[400]} colors={colors} />
-        <StatCard icon={<BlockOutlinedIcon />} label="Cancelled" value={counts.cancelled} accent={colors.grey[500]} colors={colors} />
+        <StatCard icon={<WarningAmberOutlinedIcon />} label="Overdue" value={counts.overdue} accent={counts.overdue > 0 ? colors.redAccent[400] : a11y.muted} colors={colors} />
+        <StatCard icon={<TaskAltOutlinedIcon />} label="Completed" value={counts.completed} accent={a11y.accent} colors={colors} />
+        <StatCard icon={<BlockOutlinedIcon />} label="Cancelled" value={counts.cancelled} accent={a11y.muted} colors={colors} />
       </Stack>
 
       {/* VIEW SWITCH: active tasks / read-only archive */}
@@ -178,20 +218,21 @@ const SchedulePage = () => {
         <>
         <Box mt="24px" mb="16px" backgroundColor={colors.primary[400]} borderRadius="6px" overflow="hidden">
           <Box
-            display="flex" justifyContent="space-between" alignItems="center"
-            p="12px 16px" sx={{ cursor: "pointer" }}
+            component="button" type="button" aria-expanded={formOpen} aria-controls="schedule-create-form"
+            display="flex" justifyContent="space-between" alignItems="center" width="100%"
+            p="12px 16px" sx={{ cursor: "pointer", background: "none", border: 0, textAlign: "left", font: "inherit", color: "inherit" }}
             onClick={() => (formOpen ? handleCancelForm() : setFormOpen(true))}
           >
             <Box display="flex" alignItems="center" gap="8px">
-              <AddOutlinedIcon sx={{ color: colors.greenAccent[400], fontSize: "18px" }} />
+              <AddOutlinedIcon sx={{ color: a11y.accent, fontSize: "18px" }} />
               <Typography color={colors.grey[100]} fontWeight="600" fontSize="14px">{replaceInfo ? "Create Replacement Task" : "Assign New Task"}</Typography>
             </Box>
-            <IconButton size="small" sx={{ color: colors.greenAccent[400] }}>
+            <Box component="span" aria-hidden="true" sx={{ color: a11y.accent, display: "flex" }}>
               {formOpen ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
-            </IconButton>
+            </Box>
           </Box>
 
-          <Collapse in={formOpen}>
+          <Collapse in={formOpen} id="schedule-create-form">
             <Box
               p="16px" display="grid" gap="16px"
               gridTemplateColumns={{ xs: "1fr", sm: "repeat(2, 1fr)" }}
@@ -271,10 +312,10 @@ const SchedulePage = () => {
               const show = (k, v) => (k === "assignedTo" ? (assigneeName(v) || "—") : (v === "" ? "(blank)" : String(v)));
               return (
                 <Box key={c._id}>
-                  <Typography color={colors.greenAccent[400]} fontWeight="600" fontSize="13px">
+                  <Typography color={a11y.accent} fontWeight="600" fontSize="13px">
                     {c.schedule?.title ?? "Task"} · {c.kinds?.join(" + ")}
                   </Typography>
-                  <Typography color={colors.grey[400]} fontSize="12px">
+                  <Typography color={a11y.muted} fontSize="12px">
                     Proposed by {fullName(c.proposedBy)} · Reason: {c.reason}
                   </Typography>
                   <Box mt="6px">
@@ -294,7 +335,7 @@ const SchedulePage = () => {
                       </Button>
                     </Box>
                   ) : (
-                    <Typography color={colors.grey[500]} fontSize="11px" mt="6px">
+                    <Typography color={a11y.muted} fontSize="11px" mt="6px">
                       {String(c.proposedBy?._id ?? c.proposedBy) === myId
                         ? "You proposed this. A different Super Admin must approve it."
                         : "Waiting for a Super Admin to approve."}
@@ -316,10 +357,10 @@ const SchedulePage = () => {
           <Stack spacing={1.5} divider={<Divider sx={{ borderColor: colors.primary[300] }} />}>
             {cancellations.map((c) => (
               <Box key={c._id}>
-                <Typography color={colors.greenAccent[400]} fontWeight="600" fontSize="13px">
+                <Typography color={a11y.accent} fontWeight="600" fontSize="13px">
                   {c.schedule?.title ?? "Task"}
                 </Typography>
-                <Typography color={colors.grey[400]} fontSize="12px" sx={{ wordBreak: "break-word" }}>
+                <Typography color={a11y.muted} fontSize="12px" sx={{ wordBreak: "break-word" }}>
                   Requested by {fullName(c.requestedBy)} · Reason: {c.reason}
                 </Typography>
                 {canDecideCancellation(c) ? (
@@ -332,7 +373,7 @@ const SchedulePage = () => {
                     </Button>
                   </Box>
                 ) : (
-                  <Typography color={colors.grey[500]} fontSize="11px" mt="6px">
+                  <Typography color={a11y.muted} fontSize="11px" mt="6px">
                     {String(c.requestedBy?._id ?? c.requestedBy) === myId
                       ? "You requested this. A different Super Admin must approve it."
                       : "Waiting for a Super Admin to approve."}
@@ -346,17 +387,19 @@ const SchedulePage = () => {
 
       {/* TOOLBAR: tabs + search */}
       <Box display="flex" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap="12px" mb="16px">
-        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap role="group" aria-label="Filter tasks by status">
           {STATUS_TABS.map((tab) => {
             const active = activeTab === tab;
             return (
               <Button
-                key={tab} size="small" onClick={() => setActiveTab(tab)}
+                key={tab} size="small" onClick={() => setActiveTab(tab)} aria-pressed={active}
                 sx={{
-                  textTransform: "capitalize", fontSize: "12px", px: "12px", borderRadius: "4px",
-                  backgroundColor: active ? colors.primary[300] : "transparent",
-                  color: active ? getTabColor(tab, colors) : colors.grey[500],
-                  borderBottom: active ? `2px solid ${getTabColor(tab, colors)}` : "2px solid transparent",
+                  textTransform: "capitalize", fontSize: "12px", px: "12px", borderRadius: "4px", minHeight: 30,
+                  // the active tab is shown by weight and a thick underline as well as colour (WCAG 1.4.1)
+                  fontWeight: active ? 700 : 500,
+                  backgroundColor: "transparent",
+                  color: active ? colors.grey[100] : a11y.muted,
+                  borderBottom: active ? `3px solid ${getTabColor(tab, colors)}` : "3px solid transparent",
                   "&:hover": { backgroundColor: colors.primary[300] },
                 }}
               >
@@ -370,13 +413,14 @@ const SchedulePage = () => {
           <TextField
             variant="outlined" size="small" placeholder="Search title, description, person…"
             value={search} onChange={(e) => setSearch(e.target.value)}
-            InputProps={{ startAdornment: <SearchOutlinedIcon sx={{ color: colors.grey[400], mr: "6px", fontSize: "18px" }} /> }}
+            inputProps={{ "aria-label": "Search tasks by title, description or person" }}
+            InputProps={{ startAdornment: <SearchOutlinedIcon aria-hidden="true" sx={{ color: a11y.muted, mr: "6px", fontSize: "18px" }} /> }}
             sx={{
               width: { xs: "100%", sm: 250 },
               "& .MuiOutlinedInput-root": { backgroundColor: colors.primary[400], fontSize: "13px" },
             }}
           />
-          <Typography color={colors.grey[500]} fontSize="12px" sx={{ whiteSpace: "nowrap" }}>
+          <Typography color={a11y.muted} fontSize="12px" sx={{ whiteSpace: "nowrap" }} aria-hidden="true">
             {filtered.length} {filtered.length === 1 ? "result" : "results"}
           </Typography>
           {canImport && (
@@ -384,9 +428,9 @@ const SchedulePage = () => {
             size="small" variant="outlined" startIcon={<UploadFileOutlinedIcon />}
             onClick={openImport}
             sx={{
-              borderColor: colors.greenAccent[600], color: colors.greenAccent[400],
+              borderColor: colors.greenAccent[600], color: a11y.accent,
               fontSize: "12px", textTransform: "none", whiteSpace: "nowrap",
-              "&:hover": { borderColor: colors.greenAccent[400], backgroundColor: colors.greenAccent[900] },
+              "&:hover": { borderColor: a11y.accent, backgroundColor: colors.greenAccent[900] },
             }}
           >
             Import file
@@ -436,7 +480,7 @@ const SchedulePage = () => {
           sx={{ width: 160, "& .MuiOutlinedInput-root": { backgroundColor: colors.primary[400], fontSize: "13px" } }}
         />
         {hasFilters && (
-          <Button size="small" onClick={clearFilters} sx={{ color: colors.blueAccent[300], fontSize: "12px", textTransform: "none" }}>
+          <Button size="small" onClick={clearFilters} sx={{ color: a11y.link, fontSize: "12px", textTransform: "none" }}>
             Clear filters
           </Button>
         )}
@@ -445,31 +489,31 @@ const SchedulePage = () => {
       {/* LIST: loading / error / empty / cards */}
       <Box display="flex" flexDirection="column" gap="10px">
         {loading ? (
-          <Box py="60px" display="flex" flexDirection="column" alignItems="center" backgroundColor={colors.primary[400]} borderRadius="6px">
-            <CircularProgress size={28} color="secondary" />
-            <Typography color={colors.grey[500]} fontSize="13px" mt="12px">Loading schedules…</Typography>
+          <Box py="60px" display="flex" flexDirection="column" alignItems="center" backgroundColor={colors.primary[400]} borderRadius="6px" role="status">
+            <CircularProgress size={28} color="secondary" aria-hidden="true" />
+            <Typography color={a11y.muted} fontSize="13px" mt="12px">Loading schedules…</Typography>
           </Box>
         ) : loadError ? (
-          <Box py="50px" px="20px" display="flex" flexDirection="column" alignItems="center" textAlign="center" backgroundColor={colors.primary[400]} borderRadius="6px">
+          <Box py="50px" px="20px" display="flex" flexDirection="column" alignItems="center" textAlign="center" backgroundColor={colors.primary[400]} borderRadius="6px" role="alert">
             <ErrorOutlineIcon sx={{ fontSize: 40, color: colors.redAccent[400] }} />
             <Typography color={colors.grey[200]} fontSize="14px" mt="10px">Couldn't load schedules</Typography>
-            <Typography color={colors.grey[500]} fontSize="12px" mt="4px">{loadError}</Typography>
-            <Button size="small" onClick={fetchSchedules} sx={{ mt: "10px", color: colors.blueAccent[300], fontSize: "12px", textTransform: "none" }}>
+            <Typography color={a11y.muted} fontSize="12px" mt="4px">{loadError}</Typography>
+            <Button size="small" onClick={fetchSchedules} sx={{ mt: "10px", color: a11y.link, fontSize: "12px", textTransform: "none" }}>
               Try again
             </Button>
           </Box>
         ) : filtered.length === 0 ? (
           <Box py="60px" display="flex" flexDirection="column" alignItems="center" backgroundColor={colors.primary[400]} borderRadius="6px">
             <EventNoteOutlinedIcon sx={{ fontSize: 40, color: colors.grey[600] }} />
-            <Typography color={colors.grey[500]} fontSize="14px" mt="10px">
+            <Typography color={a11y.muted} fontSize="14px" mt="10px">
               {visible.length === 0 ? (canManage ? "No tasks have been assigned yet" : "No tasks are assigned to you") : "No tasks match your filters"}
             </Typography>
             {visible.length === 0 ? (canManage ? (
-              <Button size="small" onClick={() => setFormOpen(true)} sx={{ mt: "8px", color: colors.blueAccent[300], fontSize: "12px", textTransform: "none" }}>
+              <Button size="small" onClick={() => setFormOpen(true)} sx={{ mt: "8px", color: a11y.link, fontSize: "12px", textTransform: "none" }}>
                 Assign the first task
               </Button>
             ) : null) : (
-              <Button size="small" onClick={clearFilters} sx={{ mt: "8px", color: colors.blueAccent[300], fontSize: "12px", textTransform: "none" }}>
+              <Button size="small" onClick={clearFilters} sx={{ mt: "8px", color: a11y.link, fontSize: "12px", textTransform: "none" }}>
                 Clear filters
               </Button>
             )}
@@ -490,10 +534,10 @@ const SchedulePage = () => {
             const busy = completingId === s.id;
             return (
               <Box
-                key={s.id} id={`task-${s.id}`} backgroundColor={colors.primary[400]} borderRadius="6px"
+                key={s.id} id={`task-${s.id}`} component="article" aria-label={`Task: ${s.title}`} backgroundColor={colors.primary[400]} borderRadius="6px"
                 borderLeft={`4px solid ${ss.border}`} overflow="hidden"
                 sx={{
-                  opacity: done ? 0.85 : 1, transition: "box-shadow 0.15s",
+                  opacity: 1, transition: "box-shadow 0.15s",
                   outline: focusId === s.id ? `2px solid ${colors.blueAccent[400]}` : "none",
                   "&:hover": { boxShadow: `0 2px 12px ${colors.primary[200]}22` },
                 }}
@@ -503,17 +547,17 @@ const SchedulePage = () => {
                   <Box display="flex" justifyContent="space-between" alignItems="flex-start" gap="12px" mb="10px" flexWrap="wrap">
                     <Box minWidth={0} flex={1}>
                       <Typography
-                        color={done ? colors.grey[400] : colors.greenAccent[400]} fontWeight="700" fontSize="15px"
+                        color={done ? a11y.muted : a11y.accent} fontWeight="700" fontSize="15px"
                         sx={{ textDecoration: done ? "line-through" : "none", wordBreak: "break-word" }}
                       >
                         {s.title}
                       </Typography>
-                      <Typography color={colors.grey[500]} fontSize="12px" mt="2px" display="flex" alignItems="center" gap="4px">
+                      <Typography color={a11y.muted} fontSize="12px" mt="2px" display="flex" alignItems="center" gap="4px">
                         <PersonOutlineOutlinedIcon sx={{ fontSize: 14 }} />
                         Assigned to {fullName(s.assignedTo)}
                       </Typography>
                       {s.replacesSchedule?.title && (
-                        <Typography color={colors.grey[500]} fontSize="11px" mt="2px">
+                        <Typography color={a11y.muted} fontSize="11px" mt="2px">
                           Replaces: {s.replacesSchedule.title} ({s.replacesSchedule.status})
                         </Typography>
                       )}
@@ -531,7 +575,7 @@ const SchedulePage = () => {
                       {state === "overdue" && (
                         <Chip
                           icon={stateIcon.overdue} label="Overdue" size="small"
-                          sx={{ backgroundColor: colors.redAccent[700], color: colors.redAccent[300], fontWeight: 600, fontSize: "11px", "& .MuiChip-icon": { color: colors.redAccent[300] } }}
+                          sx={{ backgroundColor: colors.redAccent[700], color: a11y.danger, fontWeight: 600, fontSize: "11px", "& .MuiChip-icon": { color: a11y.danger } }}
                         />
                       )}
                       {s.status === "pending" && isDueToday(s, now) && (
@@ -544,7 +588,7 @@ const SchedulePage = () => {
                         <Chip label="Awaiting approval" size="small" sx={{ backgroundColor: colors.blueAccent[800] ?? colors.blueAccent[700], color: colors.blueAccent[100], fontWeight: 600, fontSize: "11px" }} />
                       )}
                       {cancelRequest && (
-                        <Chip label="Cancellation pending" size="small" variant="outlined" sx={{ color: colors.redAccent[300], borderColor: colors.redAccent[500], fontSize: "11px" }} />
+                        <Chip label="Cancellation pending" size="small" variant="outlined" sx={{ color: a11y.danger, borderColor: colors.redAccent[500], fontSize: "11px" }} />
                       )}
                       {proposal && (
                         <Chip label="Correction pending" size="small" variant="outlined" sx={{ color: colors.grey[300], borderColor: colors.grey[600], fontSize: "11px" }} />
@@ -563,21 +607,21 @@ const SchedulePage = () => {
                   {/* detail grid */}
                   <Box display="grid" gap="12px" mb={done ? "0" : "12px"} gridTemplateColumns={{ xs: "repeat(2, 1fr)", md: "repeat(4, 1fr)" }}>
                     <Meta label="Due" colors={colors}>
-                      <Box component="span" color={isOverdue(s, now) ? colors.redAccent[300] : "inherit"}>
+                      <Box component="span" color={isOverdue(s, now) ? a11y.danger : "inherit"}>
                         {formatDate(s.dueDate)}
                         {state === "overdue" && " · overdue"}
                       </Box>
                     </Meta>
                     <Meta label="Created by" colors={colors}>
                       {fullName(s.createdBy)}
-                      <Typography component="span" display="block" fontSize="11px" color={colors.grey[500]}>
+                      <Typography component="span" display="block" fontSize="11px" color={a11y.muted}>
                         {formatDate(s.createdAt)}
                       </Typography>
                     </Meta>
                     {s.deadlineRevised && (
                       <Meta label="Original deadline" colors={colors}>
                         {formatDate(s.originalDueDate)}
-                        <Typography component="span" display="block" fontSize="11px" color={colors.grey[500]}>
+                        <Typography component="span" display="block" fontSize="11px" color={a11y.muted}>
                           Revised {s.deadlineHistory.length - 1} time{s.deadlineHistory.length - 1 === 1 ? "" : "s"} · see History
                         </Typography>
                       </Meta>
@@ -588,18 +632,18 @@ const SchedulePage = () => {
                         <Meta label="Submitted" colors={colors}>
                           {formatDateTime(tl.submittedAt)}
                           {s.submission?.by && (
-                            <Typography component="span" display="block" fontSize="11px" color={colors.grey[500]}>by {fullName(s.submission.by)}</Typography>
+                            <Typography component="span" display="block" fontSize="11px" color={a11y.muted}>by {fullName(s.submission.by)}</Typography>
                           )}
                         </Meta>
                         <Meta label="Approved" colors={colors}>
                           {tl.approvedAt ? formatDateTime(tl.approvedAt) : "Not approved"}
                           {s.status === "completed" && (
-                            <Typography component="span" display="block" fontSize="11px" color={colors.grey[500]}>by {fullName(s.completedBy)}</Typography>
+                            <Typography component="span" display="block" fontSize="11px" color={a11y.muted}>by {fullName(s.completedBy)}</Typography>
                           )}
                         </Meta>
                         <Meta label="Timeliness" colors={colors}>
-                          <Box component="span" color={tl.onTime ? colors.greenAccent[400] : colors.redAccent[300]}>{timelinessText(tl)}</Box>
-                          <Typography component="span" display="block" fontSize="11px" color={colors.grey[500]}>
+                          <Box component="span" color={tl.onTime ? a11y.accent : a11y.danger}>{timelinessText(tl)}</Box>
+                          <Typography component="span" display="block" fontSize="11px" color={a11y.muted}>
                             Deadline then: {showKey(tl.dueDate)}
                           </Typography>
                         </Meta>
@@ -609,7 +653,7 @@ const SchedulePage = () => {
                       <>
                         <Meta label="Cancelled" colors={colors}>
                           {formatDateTime(s.cancelledAt)}
-                          <Typography component="span" display="block" fontSize="11px" color={colors.grey[500]}>approved by {fullName(s.cancelledBy)}</Typography>
+                          <Typography component="span" display="block" fontSize="11px" color={a11y.muted}>approved by {fullName(s.cancelledBy)}</Typography>
                         </Meta>
                         <Meta label="Requested by" colors={colors}>{fullName(s.cancellationRequestedBy)}</Meta>
                         {s.cancellationReason && (
@@ -635,7 +679,7 @@ const SchedulePage = () => {
                   </Box>
 
                   {done && (
-                    <Typography color={colors.grey[500]} fontSize="11px" mt="10px">
+                    <Typography color={a11y.muted} fontSize="11px" mt="10px">
                       Leaves this page on {formatDate(removalDate(s))} ({left === 0 ? "today" : `in ${left} day${left === 1 ? "" : "s"}`}) · kept {archiveDays} days after completion
                     </Typography>
                   )}
@@ -653,7 +697,7 @@ const SchedulePage = () => {
                         </Button>
                       )}
                       {s.status === "pending" && awaiting && (
-                        <Typography color={colors.grey[400]} fontSize="12px">
+                        <Typography color={a11y.muted} fontSize="12px">
                           Submitted by {fullName(s.submission?.by)} {formatDateTime(s.submission?.at)}
                           {s.submission?.note ? ` · "${s.submission.note}"` : ""}
                         </Typography>
@@ -661,24 +705,24 @@ const SchedulePage = () => {
                       {/* FSR-SCH-011: Super Admins only, never the assignee or the submitter */}
                       {awaiting && canReview && !isSubmitter && !isMine && (
                         <>
-                          <Button size="small" variant="contained" disabled={busy} onClick={() => handleApproveCompletion(s.id)}
+                          <Button size="small" variant="contained" disabled={busy} onClick={() => handleApproveCompletion(s.id)} aria-label={`Approve completion of: ${s.title}`}
                             sx={{ backgroundColor: colors.greenAccent[700], color: colors.greenAccent[100], textTransform: "none", fontSize: "12px", "&:hover": { backgroundColor: colors.greenAccent[600] } }}>
                             Approve completion
                           </Button>
-                          <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={() => handleSendBack(s.id)} sx={{ textTransform: "none", fontSize: "12px" }}>
+                          <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={() => handleSendBack(s.id)} aria-label={`Return for correction: ${s.title}`} sx={{ textTransform: "none", fontSize: "12px" }}>
                             Return for correction
                           </Button>
                         </>
                       )}
                       {s.status === "pending" && canManage && !proposal && (
-                        <Button size="small" variant="outlined" onClick={() => openCorrection(s)}
+                        <Button size="small" variant="outlined" onClick={() => openCorrection(s)} aria-label={`Edit or reassign task: ${s.title}`}
                           sx={{ borderColor: colors.grey[600], color: colors.grey[300], textTransform: "none", fontSize: "12px" }}>
                           Edit / Reassign
                         </Button>
                       )}
                       {/* FSR-SCH-014: a Super Admin asks; a different Super Admin approves */}
                       {s.status === "pending" && isSuper && !cancelRequest && (
-                        <Button size="small" variant="outlined" color="error" startIcon={<CancelOutlinedIcon />} onClick={() => handleRequestCancellation(s.id)}
+                        <Button size="small" variant="outlined" color="error" startIcon={<CancelOutlinedIcon />} onClick={() => handleRequestCancellation(s.id)} aria-label={`Request cancellation of: ${s.title}`}
                           sx={{ textTransform: "none", fontSize: "12px" }}>
                           Request cancellation
                         </Button>
@@ -691,8 +735,8 @@ const SchedulePage = () => {
                         </Button>
                       )}
                       {/* FSR-SCH-016 */}
-                      <Button size="small" startIcon={<HistoryOutlinedIcon />} onClick={() => openHistory(s)}
-                        sx={{ color: colors.blueAccent[300], textTransform: "none", fontSize: "12px" }}>
+                      <Button size="small" startIcon={<HistoryOutlinedIcon />} onClick={() => openHistory(s)} aria-label={`History of task: ${s.title}`}
+                        sx={{ color: a11y.link, textTransform: "none", fontSize: "12px" }}>
                         History
                       </Button>
                   </Stack>
@@ -730,7 +774,7 @@ const SchedulePage = () => {
         PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "15px", fontWeight: 700 }}>
-          <UploadFileOutlinedIcon sx={{ color: colors.greenAccent[400] }} />
+          <UploadFileOutlinedIcon sx={{ color: a11y.accent }} />
           Import Tasks from Excel
         </DialogTitle>
 
@@ -753,10 +797,10 @@ const SchedulePage = () => {
                   display: "flex", flexDirection: "column", alignItems: "center", gap: "8px",
                   p: "28px", cursor: "pointer", borderRadius: "6px",
                   border: `2px dashed ${colors.grey[600]}`,
-                  "&:hover": { borderColor: colors.greenAccent[400] },
+                  "&:hover": { borderColor: a11y.accent },
                 }}
               >
-                <UploadFileOutlinedIcon sx={{ fontSize: 36, color: colors.greenAccent[400] }} />
+                <UploadFileOutlinedIcon sx={{ fontSize: 36, color: a11y.accent }} />
                 <Typography color={colors.grey[200]} fontSize="13px">
                   Click to choose a file, or drag it here
                 </Typography>
@@ -775,7 +819,7 @@ const SchedulePage = () => {
               <Box>
                 <Button
                   size="small" startIcon={<DownloadOutlinedIcon />} onClick={handleDownloadTemplate}
-                  sx={{ color: colors.blueAccent[300], textTransform: "none", fontSize: "12px" }}
+                  sx={{ color: a11y.link, textTransform: "none", fontSize: "12px" }}
                 >
                   Download blank template
                 </Button>
@@ -839,7 +883,7 @@ const SchedulePage = () => {
                   {importSummary.nonWorking} row{importSummary.nonWorking === 1 ? " is" : "s are"} due on a holiday or non-working day. Dates are never moved automatically; you will be asked to confirm before importing.
                 </Alert>
               )}
-              <Typography color={colors.grey[500]} fontSize="11px">
+              <Typography color={a11y.muted} fontSize="11px">
                 All ready rows are saved together as one batch. If anything fails, nothing is saved.
               </Typography>
 
@@ -857,7 +901,7 @@ const SchedulePage = () => {
                   <TableBody>
                     {importState.rows.slice(0, 200).map((r) => {
                       const bad = r.errors.length > 0;
-                      const cell = { fontSize: "12px", color: bad ? colors.grey[500] : colors.grey[100], borderBottom: `1px solid ${colors.primary[300]}` };
+                      const cell = { fontSize: "12px", color: bad ? a11y.muted : colors.grey[100], borderBottom: `1px solid ${colors.primary[300]}` };
                       return (
                         <TableRow key={r.rowNum} sx={bad ? { backgroundColor: `${colors.redAccent[900]}66` } : undefined}>
                           <TableCell sx={cell}>{r.rowNum}</TableCell>
@@ -867,7 +911,7 @@ const SchedulePage = () => {
                           <TableCell sx={{ ...cell, maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {r.data.description || "—"}
                           </TableCell>
-                          <TableCell sx={{ ...cell, color: bad ? colors.redAccent[300] : r.duplicate ? colors.grey[300] : colors.greenAccent[300] }}>
+                          <TableCell sx={{ ...cell, color: bad ? a11y.danger : r.duplicate ? colors.grey[300] : colors.greenAccent[300] }}>
                             {bad ? r.errors.join("; ") : r.duplicate ? "Duplicate (rejected)" : r.nonWorking ? `OK, due on ${r.nonWorking}` : "OK"}
                           </TableCell>
                         </TableRow>
@@ -877,7 +921,7 @@ const SchedulePage = () => {
                 </Table>
               </TableContainer>
               {importState.rows.length > 200 && (
-                <Typography color={colors.grey[500]} fontSize="11px">
+                <Typography color={a11y.muted} fontSize="11px">
                   Showing the first 200 of {importState.rows.length.toLocaleString()} rows. All valid rows will be imported.
                 </Typography>
               )}
@@ -888,7 +932,7 @@ const SchedulePage = () => {
         </DialogContent>
 
         <DialogActions sx={{ px: "24px", pb: "16px", gap: "8px" }}>
-          <Button size="small" onClick={closeImport} disabled={importing} sx={{ color: colors.grey[400], textTransform: "none" }}>
+          <Button size="small" onClick={closeImport} disabled={importing} sx={{ color: a11y.muted, textTransform: "none" }}>
             Cancel
           </Button>
           {importState.rows.length > 0 && (
@@ -920,39 +964,39 @@ const SchedulePage = () => {
       <Dialog open={!!corrTarget} onClose={closeCorrection} maxWidth="sm" fullWidth PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
         <DialogTitle sx={{ fontSize: "15px", fontWeight: 700 }}>Edit / Reassign task</DialogTitle>
         <DialogContent>
-          <Typography color={colors.grey[400]} fontSize="12px" mb="14px">
+          <Typography color={a11y.muted} fontSize="12px" mb="14px">
             The task stays as it is until a different Super Admin approves this change. The affected assignee(s) are notified once it is applied.
           </Typography>
           <Box display="grid" gap="14px" gridTemplateColumns={{ xs: "1fr", sm: "repeat(2, 1fr)" }}>
-            <TextField variant="filled" label="Task Title" name="title" value={corrForm.title} onChange={handleCorrChange}
+            <TextField variant="filled" label="Task Title" name="title" id="corr-title" value={corrForm.title} onChange={handleCorrChange}
               fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: TITLE_MAX }} disabled={corrSubmitting}
               error={!!corrFieldErrors.title} helperText={corrFieldErrors.title || ""} />
-            <TextField variant="filled" label="Description" name="description" value={corrForm.description} onChange={handleCorrChange}
+            <TextField variant="filled" label="Description" name="description" id="corr-description" value={corrForm.description} onChange={handleCorrChange}
               multiline rows={3} fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: DESCRIPTION_MAX }} disabled={corrSubmitting}
               error={!!corrFieldErrors.description} helperText={corrFieldErrors.description || ""} />
-            <TextField select variant="filled" label="Assigned To" name="assignedTo" value={corrForm.assignedTo} onChange={handleCorrChange} fullWidth disabled={corrSubmitting}
+            <TextField select variant="filled" label="Assigned To" name="assignedTo" id="corr-assignedTo" value={corrForm.assignedTo} onChange={handleCorrChange} fullWidth disabled={corrSubmitting}
               error={!!corrFieldErrors.assignedTo} helperText={corrFieldErrors.assignedTo || "Picking a different person reassigns the task."}>
               {assignees.map((u) => (
                 <MenuItem key={u.id} value={u.id}>{fullName(u)}{u.role ? ` · ${u.role}` : ""}</MenuItem>
               ))}
             </TextField>
-            <TextField variant="filled" label="Due Date" name="dueDate" type="date" value={corrForm.dueDate} onChange={handleCorrChange}
+            <TextField variant="filled" label="Due Date" name="dueDate" id="corr-dueDate" type="date" value={corrForm.dueDate} onChange={handleCorrChange}
               fullWidth InputLabelProps={{ shrink: true }} disabled={corrSubmitting}
               error={!!corrFieldErrors.dueDate} helperText={corrFieldErrors.dueDate || ""} />
-            <TextField variant="filled" label="Reason for this change (required)" name="reason" value={corrForm.reason} onChange={handleCorrChange}
+            <TextField variant="filled" label="Reason for this change" name="reason" id="corr-reason" required value={corrForm.reason} onChange={handleCorrChange}
               multiline rows={2} fullWidth sx={{ gridColumn: { sm: "span 2" } }} inputProps={{ maxLength: NOTE_MAX }}
               error={!!corrFieldErrors.reason}
               helperText={corrFieldErrors.reason || `3–${NOTE_MAX} characters · ${corrForm.reason.length}/${NOTE_MAX}`} disabled={corrSubmitting} />
             {corrError && (
               <Box sx={{ gridColumn: { sm: "span 2" } }}>
-                <Alert severity="error" sx={{ fontSize: "12px", py: "2px" }}>{corrError}</Alert>
+                <Alert id="corr-error" tabIndex={-1} role="alert" severity="error" sx={{ fontSize: "12px", py: "2px" }}>{corrError}</Alert>
               </Box>
             )}
           </Box>
         </DialogContent>
         <DialogActions sx={{ px: "24px", pb: "16px", gap: "8px" }}>
           <Button onClick={closeCorrection} size="small" disabled={corrSubmitting} sx={{ color: colors.grey[300], textTransform: "none" }}>Cancel</Button>
-          <Button onClick={submitCorrection} variant="contained" color="secondary" size="small" disabled={corrSubmitting} sx={{ textTransform: "none", px: "20px" }}
+          <Button onClick={sendCorrection} variant="contained" color="secondary" size="small" disabled={corrSubmitting} aria-busy={corrSubmitting} sx={{ textTransform: "none", px: "20px" }}
             startIcon={corrSubmitting ? <CircularProgress size={14} color="inherit" /> : null}>
             {corrSubmitting ? "Sending…" : "Send for approval"}
           </Button>
@@ -963,7 +1007,7 @@ const SchedulePage = () => {
       <Dialog open={exportOpen} onClose={closeExport} maxWidth="xs" fullWidth PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
         <DialogTitle sx={{ fontSize: "15px", fontWeight: 700 }}>Export tasks to CSV</DialogTitle>
         <DialogContent>
-          <DialogContentText sx={{ color: colors.grey[400], fontSize: "12.5px", mb: "14px" }}>
+          <DialogContentText sx={{ color: a11y.muted, fontSize: "12.5px", mb: "14px" }}>
             Includes active and archived tasks you are allowed to see. The date range is on the due date. Every export is logged.
           </DialogContentText>
           <Stack spacing="14px">
@@ -994,7 +1038,7 @@ const SchedulePage = () => {
             <Box display="flex" justifyContent="center" py="20px"><CircularProgress size={22} /></Box>
           ) : (
             <Stack spacing="16px" mt="4px">
-              <Typography fontSize="12px" color={colors.grey[400]}>
+              <Typography fontSize="12px" color={a11y.muted}>
                 Used for deadlines, end-of-day alerts and the timezone. Due dates are never moved automatically: a deadline on a holiday or non-working day needs an explicit confirmation.
               </Typography>
               <Box>
@@ -1022,11 +1066,11 @@ const SchedulePage = () => {
                   <Button size="small" variant="outlined" onClick={addHoliday} sx={{ textTransform: "none" }}>Add</Button>
                 </Stack>
                 <Box sx={{ maxHeight: 180, overflowY: "auto" }}>
-                  {calForm.holidays.length === 0 && <Typography fontSize="12px" color={colors.grey[500]}>No holidays added yet.</Typography>}
+                  {calForm.holidays.length === 0 && <Typography fontSize="12px" color={a11y.muted}>No holidays added yet.</Typography>}
                   {calForm.holidays.map((h) => (
                     <Box key={h.date} display="flex" justifyContent="space-between" alignItems="center" py="3px">
                       <Typography fontSize="12.5px" color={colors.grey[200]}>{h.date} · {h.name}</Typography>
-                      <Button size="small" onClick={() => removeHoliday(h.date)} sx={{ textTransform: "none", color: colors.redAccent[300], minWidth: 0 }}>Remove</Button>
+                      <Button size="small" onClick={() => removeHoliday(h.date)} sx={{ textTransform: "none", color: a11y.danger, minWidth: 0 }}>Remove</Button>
                     </Box>
                   ))}
                 </Box>
@@ -1047,7 +1091,7 @@ const SchedulePage = () => {
       {/* CONFIRM (submit / approve / send back / correction decisions) */}
       <Dialog open={confirmDialog.open} onClose={closeConfirmDialog} maxWidth="xs" fullWidth PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
         <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "15px", fontWeight: 700 }}>
-          <CheckCircleOutlineIcon sx={{ color: colors.greenAccent[400] }} />
+          <CheckCircleOutlineIcon sx={{ color: a11y.accent }} />
           {confirmDialog.title}
         </DialogTitle>
         <DialogContent>
@@ -1072,7 +1116,7 @@ const SchedulePage = () => {
       {/* TASK HISTORY — every transition with who, when and why (FSR-SCH-016) */}
       <Dialog open={historyState.open} onClose={closeHistory} maxWidth="sm" fullWidth PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
         <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "15px", fontWeight: 700 }}>
-          <HistoryOutlinedIcon sx={{ color: colors.blueAccent[300] }} />
+          <HistoryOutlinedIcon sx={{ color: a11y.link }} />
           <Box component="span" sx={{ wordBreak: "break-word" }}>History · {historyState.title}</Box>
         </DialogTitle>
         <DialogContent>
@@ -1107,7 +1151,7 @@ const SchedulePage = () => {
                           {(h.kinds || []).includes("reassign") && (h.kinds || []).includes("edit") ? "Edited and reassigned" : (h.kinds || []).includes("reassign") ? "Reassigned" : "Edited"}
                           {" by "}{h.actedBy?.name || "—"}
                         </Typography>
-                        <Typography fontSize="11.5px" color={colors.grey[500]} mb="6px">
+                        <Typography fontSize="11.5px" color={a11y.muted} mb="6px">
                           {formatDateTime(h.at)} · approved by {h.approvedBy?.name || "—"}
                         </Typography>
                         <Typography fontSize="12.5px" color={colors.grey[300]} mb="6px">Reason: {h.reason}</Typography>
@@ -1132,8 +1176,8 @@ const SchedulePage = () => {
                   const d = ev.details ?? {};
                   return (
                     <Box key={i}>
-                      <Typography fontSize="13px" fontWeight={700} color={colors.greenAccent[400]}>{EVENT_TITLES[ev.type] ?? ev.type}</Typography>
-                      <Typography fontSize="11px" color={colors.grey[500]}>
+                      <Typography fontSize="13px" fontWeight={700} color={a11y.accent}>{EVENT_TITLES[ev.type] ?? ev.type}</Typography>
+                      <Typography fontSize="11px" color={a11y.muted}>
                         {ev.actor ? `${ev.actor.name} · ` : "System · "}{formatDateTime(ev.at)}
                       </Typography>
                       {ev.type === "created" && (
@@ -1149,7 +1193,7 @@ const SchedulePage = () => {
                           </Typography>
                         ))}
                       {ev.type === "correction_applied" && d.proposedBy && (
-                        <Typography fontSize="12px" color={colors.grey[400]} mt="2px">Proposed by {d.proposedBy.name}</Typography>
+                        <Typography fontSize="12px" color={a11y.muted} mt="2px">Proposed by {d.proposedBy.name}</Typography>
                       )}
                       {ev.type === "completion_submitted" && (
                         <Typography fontSize="12px" color={colors.grey[200]} mt="4px" sx={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
@@ -1160,11 +1204,11 @@ const SchedulePage = () => {
                       {ev.type === "completion_approved" && d.submittedAt && (
                         <Typography fontSize="12px" color={colors.grey[200]} mt="4px">
                           Submitted {formatDateTime(d.submittedAt)} · Approved {formatDateTime(d.approvedAt)} ·{" "}
-                          <Box component="span" color={d.onTime ? colors.greenAccent[400] : colors.redAccent[300]}>{timelinessText(d)}</Box>
+                          <Box component="span" color={d.onTime ? a11y.accent : a11y.danger}>{timelinessText(d)}</Box>
                         </Typography>
                       )}
                       {ev.type === "cancellation_approved" && d.requestedBy && (
-                        <Typography fontSize="12px" color={colors.grey[400]} mt="2px">Requested by {d.requestedBy.name}</Typography>
+                        <Typography fontSize="12px" color={a11y.muted} mt="2px">Requested by {d.requestedBy.name}</Typography>
                       )}
                       {ev.type === "replacement_created" && (
                         <Typography fontSize="12px" color={colors.grey[200]} mt="4px" sx={{ wordBreak: "break-word" }}>
@@ -1203,8 +1247,9 @@ const SchedulePage = () => {
       </Dialog>
 
       {/* TOAST */}
-      <Snackbar open={toast.open} autoHideDuration={3000} onClose={closeToast} anchorOrigin={{ vertical: "bottom", horizontal: "center" }}>
-        <Alert severity={toast.severity} onClose={closeToast} sx={{ fontSize: "13px" }}>{toast.message}</Alert>
+      <Snackbar open={toast.open} autoHideDuration={toast.severity === "error" ? null : 8000} onClose={(e, reason) => { if (reason !== "clickaway") closeToast(e, reason); }} anchorOrigin={{ vertical: "bottom", horizontal: "center" }}>
+        <Alert severity={toast.severity} role={toast.severity === "error" ? "alert" : "status"} onClose={closeToast} sx={{ fontSize: "13px" }}
+          closeText="Dismiss message">{toast.message}</Alert>
       </Snackbar>
     </Box>
   );
