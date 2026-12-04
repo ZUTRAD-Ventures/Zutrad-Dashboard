@@ -84,11 +84,16 @@ const currentUserId = () => {
    STATUS STYLING HELPERS — colors/icons keyed by report status.
    ========================================================================= */
 
+// Reports per request; must not exceed the server's MAX_PAGE_SIZE (200).
+const PAGE_SIZE = 50;
+
+// Chip text colours were chosen so text on its chip background is at least 4.5:1
+// (WCAG 2.2 AA); the status is also always spelled out in words, never colour alone.
 export const statusStyles = (status, colors) => {
-  if (status === "approved") return { bg: colors.greenAccent[700], text: colors.greenAccent[300], border: colors.greenAccent[600] };
-  if (status === "rejected") return { bg: colors.redAccent[700], text: colors.redAccent[300], border: colors.redAccent[500] };
-  if (status === "withdrawn") return { bg: colors.grey[700], text: colors.grey[300], border: colors.grey[500] };
-  if (status === "archived") return { bg: colors.grey[800], text: colors.grey[400], border: colors.grey[600] };
+  if (status === "approved") return { bg: colors.greenAccent[800], text: colors.greenAccent[200], border: colors.greenAccent[600] };
+  if (status === "rejected") return { bg: colors.redAccent[700], text: colors.redAccent[200], border: colors.redAccent[500] };
+  if (status === "withdrawn") return { bg: colors.grey[700], text: colors.grey[200], border: colors.grey[500] };
+  if (status === "archived") return { bg: colors.grey[800], text: colors.grey[300], border: colors.grey[600] };
   return { bg: colors.blueAccent[700], text: colors.blueAccent[200], border: colors.blueAccent[500] };
 };
 
@@ -103,7 +108,7 @@ export const getTabColor = (tab, colors) => {
   if (tab === "pending") return colors.blueAccent[400];
   if (tab === "approved") return colors.greenAccent[400];
   if (tab === "rejected") return colors.redAccent[400];
-  if (tab === "withdrawn") return colors.grey[400];
+  if (tab === "withdrawn") return colors.grey[300];
   if (tab === "archived") return colors.grey[500];
   return colors.grey[300];
 };
@@ -151,6 +156,10 @@ export const useReportsPage = () => {
   const [summary, setSummary] = useState(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  // The list is loaded one page at a time (NFSR-REP-005).
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -213,6 +222,8 @@ export const useReportsPage = () => {
       const params = new URLSearchParams();
       if (activeTab !== "all") params.set("status", activeTab);
       if (search.trim()) params.set("q", search.trim());
+      params.set("page", "1");
+      params.set("limit", String(PAGE_SIZE));
       const summaryParams = new URLSearchParams();
       if (search.trim()) summaryParams.set("q", search.trim());
       const [reportsRes, summaryRes, clientsRes] = await Promise.all([
@@ -224,7 +235,12 @@ export const useReportsPage = () => {
 
       if (reportsRes.status === 403) throw new Error("You do not have access to the Report module.");
       if (!reportsRes.ok) throw new Error((await safeJson(reportsRes)).message || "Failed to load reports.");
-      setReports((await reportsRes.json()).map(normalizeReport));
+      const firstPage = await reportsRes.json();
+      setReports(firstPage.map(normalizeReport));
+      setPage(1);
+      // A full page means there may be more; an exactly-full last page just
+      // shows a button that loads nothing and disappears.
+      setHasMore(firstPage.length === PAGE_SIZE);
       setSummary(summaryRes.ok ? await summaryRes.json() : EMPTY_SUMMARY);
 
       if (clientsRes) {
@@ -236,6 +252,32 @@ export const useReportsPage = () => {
       showToast(err.message, "error");
     } finally {
       if (ticket === latest.current) setLoading(false);
+    }
+  };
+
+  // Appends the next page of the same search and filter.
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const ticket = latest.current; // a newer search or filter change makes this answer stale
+    setLoadingMore(true);
+    try {
+      const params = new URLSearchParams();
+      if (activeTab !== "all") params.set("status", activeTab);
+      if (search.trim()) params.set("q", search.trim());
+      params.set("page", String(page + 1));
+      params.set("limit", String(PAGE_SIZE));
+      const res = await fetch(`${API_BASE}/reports?${params}`, { headers: authHeaders() });
+      if (ticket !== latest.current) return;
+      if (!res.ok) throw new Error((await safeJson(res)).message || "Failed to load more reports.");
+      const next = (await res.json()).map(normalizeReport);
+      // de-duplicate by id in case a report moved between pages while the list was open
+      setReports((prev) => [...prev, ...next.filter((n) => !prev.some((p) => p.id === n.id))]);
+      setPage(page + 1);
+      setHasMore(next.length === PAGE_SIZE);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      setLoadingMore(false);
     }
   };
 
@@ -543,7 +585,14 @@ export const useReportsPage = () => {
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.message || "The action failed.");
       await afterChange(data._id ? data : null);
-      showToast(success);
+      if (data.partial) {
+        // The record is gone but some stored files could not be removed. Say so in a
+        // dialog the user must read, not a toast that looks like plain success (NFSR-REP-004).
+        const names = Array.isArray(data.filesNotRemoved) ? ` Files to clean up manually: ${data.filesNotRemoved.join(", ")}.` : "";
+        showErrorDialog("Deleted, but some files remain", `${data.message}${names}`);
+      } else {
+        showToast(success);
+      }
     } catch (err) {
       showErrorDialog("Action not allowed", err.message);
     }
@@ -794,6 +843,9 @@ export const useReportsPage = () => {
     clients,
     loading,
     loadError,
+    hasMore,
+    loadingMore,
+    loadMore,
 
     // search/tab filter state
     search,
