@@ -64,6 +64,14 @@ import {
 } from "./reports.logic";
 import { useDateFormat } from "../settings/dateFormat.logic";
 
+// Visually hidden but still read by screen readers and reachable with the keyboard
+// (a `hidden` / display:none input cannot be focused, so the file picker would be
+// unusable without a mouse).
+const visuallyHidden = {
+  border: 0, clip: "rect(0 0 0 0)", height: "1px", margin: "-1px", overflow: "hidden",
+  padding: 0, position: "absolute", whiteSpace: "nowrap", width: "1px",
+};
+
 /* =========================================================================
    FILE ICON — picks an icon from the file extension.
    Lives in this UI file (not reports.logic) so the logic file never has to
@@ -96,7 +104,7 @@ const StatCard = ({ icon, label, value, accent, colors }) => (
       <Typography fontSize="20px" fontWeight="700" color={colors.grey[100]} lineHeight={1}>
         {value}
       </Typography>
-      <Typography fontSize="11px" color={colors.grey[400]} mt="2px">{label}</Typography>
+      <Typography fontSize="11px" color={colors.grey[300]} mt="2px">{label}</Typography>
     </Box>
   </Box>
 );
@@ -189,6 +197,9 @@ const ReportsPage = () => {
     canExport,
     canDelete,
     canDownload,
+    hasMore,
+    loadingMore,
+    loadMore,
   } = useReportsPage();
   const { formatDate } = useDateFormat();
 
@@ -215,40 +226,53 @@ const ReportsPage = () => {
           opening silently.
           ---------------------------------------------------------------- */}
       <Box mt="24px" mb="16px" backgroundColor={colors.primary[400]} borderRadius="6px" overflow="hidden">
+        {/* A real button for the keyboard and screen readers: Tab to it, Enter or Space toggles. */}
         <Box
+          role="button" tabIndex={0}
+          aria-expanded={formOpen} aria-controls="create-report-form"
           display="flex" justifyContent="space-between" alignItems="center"
-          p="12px 16px" sx={{ cursor: "pointer" }}
+          p="12px 16px"
+          sx={{ cursor: "pointer", "&:focus-visible": { outline: `2px solid ${colors.blueAccent[300]}`, outlineOffset: "-2px" } }}
           onClick={() => (formOpen ? setFormOpen(false) : openFormIfAuthorised())}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              formOpen ? setFormOpen(false) : openFormIfAuthorised();
+            }
+          }}
         >
           <Box display="flex" alignItems="center" gap="8px">
-            <AddOutlinedIcon sx={{ color: canCreateReport ? colors.greenAccent[400] : colors.grey[600], fontSize: "18px" }} />
+            <AddOutlinedIcon sx={{ color: canCreateReport ? colors.greenAccent[400] : colors.grey[300], fontSize: "18px" }} aria-hidden="true" />
             <Typography color={canCreateReport ? colors.grey[100] : colors.grey[500]} fontWeight="600" fontSize="14px">
               Create New Report
               {!canCreateReport && (
-                <Typography component="span" fontSize="11px" color={colors.grey[600]} ml="8px">
+                <Typography component="span" fontSize="11px" color={colors.grey[300]} ml="8px">
                   (report submission access required)
                 </Typography>
               )}
             </Typography>
           </Box>
-          <IconButton size="small" sx={{ color: canCreateReport ? colors.greenAccent[400] : colors.grey[600] }}>
+          {/* decorative: the whole header is the button, so this must not be a second focus stop */}
+          <Box component="span" aria-hidden="true" sx={{ display: "inline-flex", color: canCreateReport ? colors.greenAccent[400] : colors.grey[300] }}>
             {formOpen ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
-          </IconButton>
+          </Box>
         </Box>
 
-        <Collapse in={formOpen}>
-          <Box p="16px" display="grid" gridTemplateColumns="repeat(2, 1fr)" gap="16px"
+        <Collapse in={formOpen} id="create-report-form">
+          <Box p="16px" display="grid" gridTemplateColumns={{ xs: "1fr", sm: "repeat(2, 1fr)" }} gap="16px"
             borderTop={`1px solid ${colors.primary[300]}`}>
             <TextField
               variant="filled" label="Report Details" name="reportDetails"
               value={form.reportDetails} onChange={handleChange}
-              multiline rows={3} fullWidth sx={{ gridColumn: "span 2" }}
+              multiline rows={3} fullWidth sx={{ gridColumn: { xs: "span 1", sm: "span 2" } }} required
               error={!!formError && !form.reportDetails}
+              helperText={!!formError && !form.reportDetails ? "Report details are required." : undefined}
             />
             <TextField
               select variant="filled" label="Client" name="clientId"
-              value={form.clientId} onChange={handleChange} fullWidth
+              value={form.clientId} onChange={handleChange} fullWidth required
               error={!!formError && !form.clientId}
+              helperText={!!formError && !form.clientId ? "Choose a client." : undefined}
             >
               {clients.map((c) => (
                 <MenuItem key={c.id} value={c.id}>{c.companyName}</MenuItem>
@@ -265,7 +289,7 @@ const ReportsPage = () => {
               />
             ))}
             {/* ── file attachments: real file picker ─────────────────────── */}
-            <Box sx={{ gridColumn: "span 2" }} display="flex" alignItems="center" gap="8px">
+            <Box sx={{ gridColumn: { xs: "span 1", sm: "span 2" } }} display="flex" alignItems="center" gap="8px">
               {/* component="label" renders the Button as a <label>, so clicking
                   it opens the hidden <input type="file"> inside it. No ref needed
                   and no ugly native file input. */}
@@ -278,18 +302,26 @@ const ReportsPage = () => {
                   borderColor: colors.grey[600], color: colors.grey[300],
                   textTransform: "none", fontSize: "13px",
                   justifyContent: "flex-start", px: "14px",
+                  "&:focus-within": { outline: `2px solid ${colors.blueAccent[300]}`, outlineOffset: "2px" },
                 }}
               >
                 {attachments.length > 0
                   ? `${attachments.length} file${attachments.length !== 1 ? "s" : ""} selected`
                   : `Attach Files (optional, up to ${MAX_FILES})`}
                 {/* "multiple" allows several files at once; "hidden" hides the native input */}
-                <input type="file" multiple hidden accept={ALLOWED_EXTENSIONS.join(",")} onChange={handleFileChange} />
+                <input
+                  type="file" multiple style={visuallyHidden} aria-label={`Attach files (optional, up to ${MAX_FILES})`}
+                  accept={ALLOWED_EXTENSIONS.join(",")} onChange={handleFileChange}
+                />
               </Button>
+              {/* read out by screen readers when the selection changes */}
+              <Box role="status" aria-live="polite" sx={visuallyHidden}>
+                {attachments.length > 0 ? `${attachments.length} file${attachments.length !== 1 ? "s" : ""} selected` : ""}
+              </Box>
               {attachments.length > 0 && (
                 <Tooltip title="Clear all selected files">
                   <IconButton
-                    size="small"
+                    size="small" aria-label="Clear all selected files"
                     onClick={() => setAttachments([])}
                     sx={{ color: colors.redAccent[400] }}
                   >
@@ -299,19 +331,19 @@ const ReportsPage = () => {
               )}
             </Box>
 
-            <Typography sx={{ gridColumn: "span 2" }} fontSize="11px" color={colors.grey[500]} mt="-8px">
+            <Typography sx={{ gridColumn: { xs: "span 1", sm: "span 2" } }} fontSize="11px" color={colors.grey[300]} mt="-8px">
               {ALLOWED_FORMATS_TEXT} · max {MAX_FILE_SIZE_MB} MB per file · {MAX_TOTAL_SIZE_MB} MB in total. Files are scanned before they are made available.
             </Typography>
 
             {/* Chips show the chosen files so the user can confirm (or remove
                 individual files) before submitting */}
             {attachments.length > 0 && (
-              <Box sx={{ gridColumn: "span 2", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+              <Box sx={{ gridColumn: { xs: "span 1", sm: "span 2" }, display: "flex", flexWrap: "wrap", gap: "6px" }}>
                 {attachments.map((f, i) => (
                   <Chip
                     key={`${f.name}-${i}`}
                     label={f.name}
-                    size="small"
+                    size="small" aria-label={`${f.name}. Press Delete to remove this file.`}
                     onDelete={() => removeAttachment(i)}
                     sx={{
                       backgroundColor: colors.blueAccent[800],
@@ -324,11 +356,11 @@ const ReportsPage = () => {
             )}
 
             {formError && (
-              <Box sx={{ gridColumn: "span 2" }}>
+              <Box sx={{ gridColumn: { xs: "span 1", sm: "span 2" } }}>
                 <Alert severity="error" sx={{ fontSize: "12px", py: "2px" }}>{formError}</Alert>
               </Box>
             )}
-            <Box sx={{ gridColumn: "span 2" }} display="flex" justifyContent="flex-end" gap="10px">
+            <Box sx={{ gridColumn: { xs: "span 1", sm: "span 2" } }} display="flex" justifyContent="flex-end" gap="10px">
               <Button
                 size="small" variant="outlined"
                 onClick={handleCancelForm}
@@ -353,23 +385,23 @@ const ReportsPage = () => {
           ---------------------------------------------------------------- */}
       <Box display="flex" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap="12px" mb="16px">
         {/* status tabs */}
-        <Stack direction="row" spacing={0.5}>
+        <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap" role="group" aria-label="Filter reports by status">
           {STATUS_TABS.map((tab) => {
             const active = activeTab === tab;
             return (
               <Button
                 key={tab}
-                size="small"
+                size="small" aria-pressed={active}
                 onClick={() => setActiveTab(tab)}
                 sx={{
                   textTransform: "capitalize",
                   fontSize: "12px",
                   px: "12px",
                   borderRadius: "4px",
-                  backgroundColor: active ? colors.primary[300] : "transparent",
-                  color: active ? getTabColor(tab, colors) : colors.grey[500],
+                  backgroundColor: active ? colors.primary[500] : "transparent",
+                  color: active ? getTabColor(tab, colors) : colors.grey[200],
                   borderBottom: active ? `2px solid ${getTabColor(tab, colors)}` : "2px solid transparent",
-                  "&:hover": { backgroundColor: colors.primary[300] },
+                  "&:hover": { backgroundColor: colors.primary[500] },
                 }}
               >
                 {tab} {tab !== "all" && `(${counts[tab]})`}
@@ -378,21 +410,23 @@ const ReportsPage = () => {
           })}
         </Stack>
 
-        <Stack direction="row" spacing={1.5} alignItems="center">
+        <Stack direction="row" spacing={1.5} alignItems="center" useFlexGap flexWrap="wrap" sx={{ width: { xs: "100%", sm: "auto" } }}>
           <TextField
             variant="outlined" size="small"
             placeholder="Search client, details, numbers, engineer…"
             value={search} onChange={(e) => setSearch(e.target.value)}
+            inputProps={{ "aria-label": "Search reports" }}
             InputProps={{
-              startAdornment: <SearchOutlinedIcon sx={{ color: colors.grey[400], mr: "6px", fontSize: "18px" }} />,
+              startAdornment: <SearchOutlinedIcon aria-hidden="true" sx={{ color: colors.grey[300], mr: "6px", fontSize: "18px" }} />,
             }}
             sx={{
-              width: 250,
+              width: { xs: "100%", sm: 250 },
               "& .MuiOutlinedInput-root": { backgroundColor: colors.primary[400], fontSize: "13px" },
             }}
           />
-          <Typography color={colors.grey[500]} fontSize="12px" sx={{ whiteSpace: "nowrap" }}>
-            {filtered.length} / {counts[activeTab] ?? counts.all}
+          {/* announced politely whenever a search or filter changes the result */}
+          <Typography role="status" aria-live="polite" aria-atomic="true" color={colors.grey[300]} fontSize="12px" sx={{ whiteSpace: "nowrap" }}>
+            Showing {filtered.length} of {counts[activeTab] ?? counts.all}
           </Typography>
 
           {/* Export — always visible; access-denied dialog fires for non-admins */}
@@ -404,7 +438,7 @@ const ReportsPage = () => {
                 onClick={handleExport}
                 sx={{
                   borderColor: canExport ? colors.blueAccent[500] : colors.grey[700],
-                  color: canExport ? colors.blueAccent[300] : colors.grey[600],
+                  color: canExport ? colors.blueAccent[300] : colors.grey[300],
                   fontSize: "12px", textTransform: "none",
                   "&:hover": {
                     borderColor: canExport ? colors.blueAccent[300] : colors.grey[600],
@@ -427,7 +461,7 @@ const ReportsPage = () => {
           <Box py="60px" display="flex" flexDirection="column" alignItems="center"
             backgroundColor={colors.primary[400]} borderRadius="6px">
             <AssignmentOutlinedIcon sx={{ fontSize: 40, color: colors.grey[600] }} />
-            <Typography color={colors.grey[500]} fontSize="14px" mt="10px">
+            <Typography color={colors.grey[300]} fontSize="14px" mt="10px">
               {search.trim() ? `No reports match "${search.trim()}"` : "No reports match your filters"}
             </Typography>
             <Button size="small" onClick={clearFilters}
@@ -441,6 +475,8 @@ const ReportsPage = () => {
             return (
               <Box
                 key={report.id}
+                component="article"
+                aria-label={`Report ${report.id} for ${report.client?.companyName ?? "unknown client"}, status ${report.status}`}
                 backgroundColor={colors.primary[400]}
                 borderRadius="6px"
                 borderLeft={`4px solid ${ss.border}`}
@@ -454,7 +490,7 @@ const ReportsPage = () => {
                       <Typography color={colors.greenAccent[400]} fontWeight="700" fontSize="15px">
                         {report.client?.companyName}{report.lineNumber ? ` — Line ${report.lineNumber}` : ""}
                       </Typography>
-                      <Typography color={colors.grey[500]} fontSize="12px" mt="2px">
+                      <Typography color={colors.grey[300]} fontSize="12px" mt="2px">
                         #{report.id} · Filed by {report.user?.firstName} {report.user?.surname} · {formatDate(report.createdAt)}
                       </Typography>
                     </Box>
@@ -500,7 +536,7 @@ const ReportsPage = () => {
                   {[["Invoice", report.invoiceNumber], ["PO", report.poNumber], ["Waybill", report.waybillNumber]]
                     .filter(([, v]) => v)
                     .length > 0 && (
-                    <Typography color={colors.grey[400]} fontSize="12px" mb="8px">
+                    <Typography color={colors.grey[300]} fontSize="12px" mb="8px">
                       {[["Invoice", report.invoiceNumber], ["PO", report.poNumber], ["Waybill", report.waybillNumber]]
                         .filter(([, v]) => v)
                         .map(([label, v]) => `${label}: ${v}`)
@@ -518,7 +554,7 @@ const ReportsPage = () => {
                       Reports created before this feature have no `attachments`, hence `|| []`. */}
                   {(report.attachments || []).length > 0 && (
                     <Box display="flex" alignItems="center" flexWrap="wrap" gap="4px" mb="12px">
-                      <AttachFileOutlinedIcon sx={{ fontSize: "14px", color: colors.grey[500] }} />
+                      <AttachFileOutlinedIcon sx={{ fontSize: "14px", color: colors.grey[300] }} />
                       {report.attachments.map((file, i) => {
                         const Icon = fileIcon(file.name);
                         return canDownload ? (
@@ -578,7 +614,7 @@ const ReportsPage = () => {
                     </Box>
                   )}
                   {report.resubmissionOf && (
-                    <Typography color={colors.grey[500]} fontSize="12px" mb="8px">
+                    <Typography color={colors.grey[300]} fontSize="12px" mb="8px">
                       Resubmission of rejected report #{report.resubmissionOf}
                     </Typography>
                   )}
@@ -601,7 +637,7 @@ const ReportsPage = () => {
                       )}
                       {report.deletion?.status === "requested" ? (
                         <>
-                          <Typography color={colors.grey[400]} fontSize="12px">
+                          <Typography color={colors.grey[300]} fontSize="12px">
                             Deletion requested{isDeletionRequester(report) ? " by you" : ""}: {report.deletion.reason}
                           </Typography>
                           <Tooltip title={isDeletionRequester(report) ? "A different Super Admin must approve" : ""}>
@@ -615,7 +651,7 @@ const ReportsPage = () => {
                             </span>
                           </Tooltip>
                           <Button size="small" onClick={() => handleCancelDeletion(report)}
-                            sx={{ color: colors.grey[400], textTransform: "none", fontSize: "12px" }}>
+                            sx={{ color: colors.grey[300], textTransform: "none", fontSize: "12px" }}>
                             Cancel request
                           </Button>
                         </>
@@ -649,7 +685,7 @@ const ReportsPage = () => {
                               color: colors.greenAccent[100],
                               textTransform: "none", fontSize: "12px",
                               "&:hover": { backgroundColor: colors.greenAccent[600] },
-                              "&.Mui-disabled": { backgroundColor: colors.grey[700], color: colors.grey[500] },
+                              "&.Mui-disabled": { backgroundColor: colors.grey[700], color: colors.grey[300] },
                             }}
                           >
                             Approve
@@ -668,7 +704,7 @@ const ReportsPage = () => {
                               color: colors.redAccent[100],
                               textTransform: "none", fontSize: "12px",
                               "&:hover": { backgroundColor: colors.redAccent[600] },
-                              "&.Mui-disabled": { backgroundColor: colors.grey[700], color: colors.grey[500] },
+                              "&.Mui-disabled": { backgroundColor: colors.grey[700], color: colors.grey[300] },
                             }}
                           >
                             Reject
@@ -704,19 +740,31 @@ const ReportsPage = () => {
         )}
       </Box>
 
+      {/* Reports load a page at a time (NFSR-REP-005); this fetches the next page. */}
+      {hasMore && filtered.length > 0 && (
+        <Box display="flex" justifyContent="center" mt="14px">
+          <Button
+            onClick={loadMore} disabled={loadingMore} variant="outlined" size="small"
+            sx={{ borderColor: colors.blueAccent[500], color: colors.blueAccent[300], textTransform: "none", fontSize: "12px" }}
+          >
+            {loadingMore ? "Loading…" : "Load more reports"}
+          </Button>
+        </Box>
+      )}
+
       {/* ----------------------------------------------------------------
           REJECTION REASON DIALOG
           ---------------------------------------------------------------- */}
       <Dialog
         open={rejectDialog.open}
         onClose={closeRejectDialog}
-        PaperProps={{ sx: { backgroundColor: colors.primary[400], minWidth: 360 } }}
+        PaperProps={{ sx: { backgroundColor: colors.primary[400], minWidth: { xs: 0, sm: 360 } } }}
       >
         <DialogTitle sx={{ color: colors.grey[100], fontSize: "15px", fontWeight: 700 }}>
           Reject Report
         </DialogTitle>
         <DialogContent>
-          <Typography color={colors.grey[400]} fontSize="13px" mb="12px">
+          <Typography color={colors.grey[300]} fontSize="13px" mb="12px">
             A reason is required. It is saved on the report and sent to the person who submitted it.
           </Typography>
           <TextField
@@ -732,7 +780,7 @@ const ReportsPage = () => {
         <DialogActions sx={{ px: "24px", pb: "16px" }}>
           <Button
             size="small" onClick={closeRejectDialog}
-            sx={{ color: colors.grey[400], textTransform: "none" }}
+            sx={{ color: colors.grey[300], textTransform: "none" }}
           >
             Cancel
           </Button>
@@ -757,14 +805,14 @@ const ReportsPage = () => {
           {revisionDialog.mode === "edit" ? "Correct report" : "Resubmit rejected report"}
         </DialogTitle>
         <DialogContent>
-          <Typography color={colors.grey[400]} fontSize="12px" mb="12px">
+          <Typography color={colors.grey[300]} fontSize="12px" mb="12px">
             {revisionDialog.mode === "edit"
               ? "The values you replace are kept in the report's history, and any review is made on the corrected version only."
               : "A new report is created and linked to the rejected one, which stays unchanged. Its attachments are copied over."}
           </Typography>
-          <Box display="grid" gridTemplateColumns="repeat(2, 1fr)" gap="12px">
+          <Box display="grid" gridTemplateColumns={{ xs: "1fr", sm: "repeat(2, 1fr)" }} gap="12px">
             <TextField
-              variant="filled" label="Report Details" multiline rows={3} fullWidth sx={{ gridColumn: "span 2" }}
+              variant="filled" label="Report Details" multiline rows={3} fullWidth sx={{ gridColumn: { xs: "span 1", sm: "span 2" } }}
               value={revisionDialog.form.reportDetails}
               onChange={(e) => setRevisionField("reportDetails", e.target.value)}
             />
@@ -815,7 +863,7 @@ const ReportsPage = () => {
       <Dialog open={reasonDialog.open} onClose={closeReasonDialog} maxWidth="xs" fullWidth>
         <DialogTitle>{reasonDialog.kind === "hold" ? "Place legal hold" : "Request permanent deletion"}</DialogTitle>
         <DialogContent>
-          <Typography color={colors.grey[400]} fontSize="13px" mb="12px">
+          <Typography color={colors.grey[300]} fontSize="13px" mb="12px">
             {reasonDialog.kind === "hold"
               ? "While a legal hold is active the report cannot be permanently deleted."
               : "The report and its files are only deleted if a different Super Admin approves, the retention period has passed and no legal hold applies."}
@@ -841,7 +889,7 @@ const ReportsPage = () => {
         PaperProps={{ sx: { backgroundColor: colors.primary[400] } }}>
         <DialogTitle sx={{ color: colors.grey[100], fontSize: "15px", fontWeight: 700 }}>Report details</DialogTitle>
         <DialogContent>
-          {detailsDialog.loading && <Typography color={colors.grey[400]} fontSize="13px">Loading…</Typography>}
+          {detailsDialog.loading && <Typography color={colors.grey[300]} fontSize="13px">Loading…</Typography>}
           {detailsDialog.error && <Alert severity="error" sx={{ fontSize: "12px" }}>{detailsDialog.error}</Alert>}
           {detailsDialog.report && (() => {
             const r = detailsDialog.report;
@@ -865,14 +913,14 @@ const ReportsPage = () => {
               <Box>
                 {rows.map(([label, value]) => (
                   <Box key={label} display="flex" gap="12px" py="4px">
-                    <Typography color={colors.grey[500]} fontSize="12px" sx={{ width: 130, flexShrink: 0 }}>{label}</Typography>
+                    <Typography color={colors.grey[300]} fontSize="12px" sx={{ width: { xs: 96, sm: 130 }, flexShrink: 0 }}>{label}</Typography>
                     <Typography color={colors.grey[100]} fontSize="13px" sx={{ textTransform: label === "Status" ? "capitalize" : "none" }}>
                       {value || "—"}
                     </Typography>
                   </Box>
                 ))}
                 <Divider sx={{ borderColor: colors.primary[300], my: "10px" }} />
-                <Typography color={colors.grey[500]} fontSize="12px" mb="4px">Details</Typography>
+                <Typography color={colors.grey[300]} fontSize="12px" mb="4px">Details</Typography>
                 <Typography color={colors.grey[200]} fontSize="13px" lineHeight={1.7} sx={{ whiteSpace: "pre-wrap" }}>{r.reportDetails}</Typography>
                 {r.status === "rejected" && r.rejectionReason && (
                   <Box p="8px 12px" mt="12px" backgroundColor={colors.redAccent[900]} borderRadius="4px" borderLeft={`3px solid ${colors.redAccent[500]}`}>
@@ -881,21 +929,21 @@ const ReportsPage = () => {
                   </Box>
                 )}
                 {r.resubmissionOf && (
-                  <Typography color={colors.grey[400]} fontSize="12px" mt="12px">Resubmission of rejected report #{r.resubmissionOf}</Typography>
+                  <Typography color={colors.grey[300]} fontSize="12px" mt="12px">Resubmission of rejected report #{r.resubmissionOf}</Typography>
                 )}
                 {r.status === "withdrawn" && r.withdrawal?.at && (
-                  <Typography color={colors.grey[400]} fontSize="12px" mt="12px">
+                  <Typography color={colors.grey[300]} fontSize="12px" mt="12px">
                     Withdrawn {formatDate(r.withdrawal.at)}{r.withdrawal.reason ? `: ${r.withdrawal.reason}` : ""}
                   </Typography>
                 )}
                 {(r.revisions || []).length > 0 && (
                   <Box mt="12px">
-                    <Typography color={colors.grey[500]} fontSize="12px" mb="4px">Earlier versions (before corrections)</Typography>
+                    <Typography color={colors.grey[300]} fontSize="12px" mb="4px">Earlier versions (before corrections)</Typography>
                     {[...r.revisions].reverse().map((v) => (
                       <Box key={v.version} p="6px 10px" mb="6px" backgroundColor={colors.primary[500]} borderRadius="4px">
-                        <Typography color={colors.grey[500]} fontSize="11px">Version {v.version} · replaced {formatDate(v.changedAt)}</Typography>
+                        <Typography color={colors.grey[300]} fontSize="11px">Version {v.version} · replaced {formatDate(v.changedAt)}</Typography>
                         <Typography color={colors.grey[300]} fontSize="12px" sx={{ whiteSpace: "pre-wrap" }}>{v.reportDetails}</Typography>
-                        <Typography color={colors.grey[500]} fontSize="11px">
+                        <Typography color={colors.grey[300]} fontSize="11px">
                           {[["Line", v.lineNumber], ["Invoice", v.invoiceNumber], ["PO", v.poNumber], ["Waybill", v.waybillNumber]]
                             .map(([l, x]) => `${l}: ${x || "—"}`).join(" · ")}
                         </Typography>
@@ -904,9 +952,9 @@ const ReportsPage = () => {
                   </Box>
                 )}
                 <Divider sx={{ borderColor: colors.primary[300], my: "10px" }} />
-                <Typography color={colors.grey[500]} fontSize="12px" mb="4px">Attachments</Typography>
+                <Typography color={colors.grey[300]} fontSize="12px" mb="4px">Attachments</Typography>
                 {(r.attachments || []).length === 0 ? (
-                  <Typography color={colors.grey[500]} fontSize="13px">None</Typography>
+                  <Typography color={colors.grey[300]} fontSize="13px">None</Typography>
                 ) : (
                   (r.attachments).map((file) => {
                     const Icon = fileIcon(file.name);
@@ -934,7 +982,7 @@ const ReportsPage = () => {
       <Dialog
         open={downloadDialog.open}
         onClose={closeDownloadDialog}
-        PaperProps={{ sx: { backgroundColor: colors.primary[400], minWidth: 340 } }}
+        PaperProps={{ sx: { backgroundColor: colors.primary[400], minWidth: { xs: 0, sm: 340 } } }}
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", gap: "10px", color: colors.grey[100], fontSize: "15px", fontWeight: 700 }}>
           <DownloadOutlinedIcon sx={{ color: colors.blueAccent[300] }} />
@@ -952,7 +1000,7 @@ const ReportsPage = () => {
         <DialogActions sx={{ px: "24px", pb: "16px", gap: "8px" }}>
           <Button
             size="small" onClick={closeDownloadDialog}
-            sx={{ color: colors.grey[400], textTransform: "none" }}
+            sx={{ color: colors.grey[300], textTransform: "none" }}
           >
             Cancel
           </Button>
