@@ -7,6 +7,7 @@ import {
   Box, Typography, useTheme, Button, TextField, MenuItem, Chip, Stack, Collapse,
   CircularProgress, TablePagination, Alert,
 } from "@mui/material";
+import { alpha } from "@mui/material/styles";
 import SearchOutlinedIcon from "@mui/icons-material/SearchOutlined";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
@@ -123,7 +124,9 @@ const ArchiveRow = ({ t, colors, a11y, canSeeCorrections, formatDate, formatDate
   );
 };
 
-const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysChange }) => {
+// selectProps / menuProps / filterField / ui come from SchedulePage so the dropdowns,
+// filter boxes and pagination here match the Active tasks view exactly.
+const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysChange, selectProps, menuProps, filterField, ui }) => {
   const theme = useTheme();
   const colors = tokens(theme.palette.mode);
   const a11y = readableColors(colors);
@@ -189,7 +192,30 @@ const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysCh
     finally { setSaving(false); }
   };
 
-  const field = { "& .MuiOutlinedInput-root": { backgroundColor: colors.primary[400], fontSize: "13px" } };
+  // Same filter-box look as the Active tasks view (falls back to the old look if not passed in).
+  const field = { "& .MuiOutlinedInput-root": filterField ?? { backgroundColor: colors.primary[400], fontSize: "13px" } };
+  // If SchedulePage did not pass menuProps, build the same styled menu here so the
+  // archive never falls back to the default MUI dropdown.
+  const lineStrong = alpha(colors.grey[100], 0.26);
+  const hoverBg = alpha(colors.grey[100], 0.08);
+  const ownMenuProps = {
+    PaperProps: {
+      sx: {
+        mt: "6px", backgroundColor: colors.primary[400], backgroundImage: "none", borderRadius: "10px",
+        border: `1px solid ${lineStrong}`, boxShadow: `0 12px 32px ${alpha("#000", 0.35)}`, maxHeight: 320,
+        "& .MuiList-root": { p: "6px" },
+        "& .MuiMenuItem-root": {
+          borderRadius: "6px", minHeight: 40, px: "12px", fontSize: "14px", color: colors.grey[100],
+          "&:hover, &.Mui-focusVisible": { backgroundColor: hoverBg },
+          "&.Mui-selected": { backgroundColor: alpha(colors.blueAccent[500], 0.22), fontWeight: 600 },
+          "&.Mui-selected:hover": { backgroundColor: alpha(colors.blueAccent[500], 0.32) },
+        },
+      },
+    },
+  };
+  const usedMenuProps = menuProps ?? selectProps?.MenuProps ?? ownMenuProps;
+  const selProps = { MenuProps: usedMenuProps, displayEmpty: true };
+  const paginationMenu = { MenuProps: usedMenuProps };
   return (
     <Box mt="24px">
       <Typography color={a11y.muted} fontSize="12px" mb="12px">
@@ -217,13 +243,19 @@ const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysCh
           InputProps={{ startAdornment: <SearchOutlinedIcon sx={{ color: a11y.muted, mr: "6px", fontSize: "18px" }} /> }}
           sx={{ width: { xs: "100%", sm: 260 }, ...field }}
         />
-        <TextField select size="small" label="Status" value={status} onChange={(e) => change(setStatus)(e.target.value)} sx={{ minWidth: 140, ...field }}>
+        <TextField
+          select size="small" label="Status" value={status} onChange={(e) => change(setStatus)(e.target.value)}
+          SelectProps={selProps} InputLabelProps={{ shrink: true }} sx={{ minWidth: 140, ...field }}
+        >
           <MenuItem value="">All</MenuItem>
           <MenuItem value="completed">Completed</MenuItem>
           <MenuItem value="cancelled">Cancelled</MenuItem>
         </TextField>
         {canManage && (
-          <TextField select size="small" label="Assignee" value={assignee} onChange={(e) => change(setAssignee)(e.target.value)} sx={{ minWidth: 180, ...field }}>
+          <TextField
+            select size="small" label="Assignee" value={assignee} onChange={(e) => change(setAssignee)(e.target.value)}
+            SelectProps={selProps} InputLabelProps={{ shrink: true }} sx={{ minWidth: 180, ...field }}
+          >
             <MenuItem value="">Everyone</MenuItem>
             {people.map((u) => <MenuItem key={u._id} value={u._id}>{fullName(u)}</MenuItem>)}
           </TextField>
@@ -255,7 +287,16 @@ const ScheduleArchive = ({ canManage, canConfigure, archiveDays, onArchiveDaysCh
         <TablePagination
           component="div" count={data.total} page={page} onPageChange={(_, p) => setPage(p)}
           rowsPerPage={limit} rowsPerPageOptions={PAGE_SIZES} onRowsPerPageChange={(e) => { setLimit(Number(e.target.value)); setPage(0); }}
-          sx={{ mt: "8px", color: colors.grey[300], backgroundColor: colors.primary[400], borderRadius: "6px" }}
+          labelRowsPerPage="Rows per page"
+          SelectProps={paginationMenu}
+          sx={{
+            mt: "8px", color: colors.grey[200], backgroundColor: colors.primary[400], borderRadius: "6px",
+            ...(ui ? { border: `1px solid ${ui.line}` } : {}),
+            fontVariantNumeric: "tabular-nums",
+            "& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows": { fontSize: "12.5px", m: 0 },
+            "& .MuiSelect-select, & .MuiSvgIcon-root": { color: colors.grey[200], fontSize: "13px" },
+            "& .MuiToolbar-root": { flexWrap: "wrap", justifyContent: { xs: "center", sm: "flex-end" }, rowGap: "4px" },
+          }}
         />
       )}
     </Box>

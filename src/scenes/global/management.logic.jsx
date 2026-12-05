@@ -38,24 +38,24 @@ const describeError = async (res) => {
    CONSTANTS
    ========================================================================= */
 
-// Pages an Engineer/Receptionist/Administrator can be granted access to.
+// Pages an Engineer/Management/Administrator can be granted access to.
 // "administrator" is included here only for the super admin view, where it's
 // used as a stand-in for "grant the administrator role" inside the same
 // permission picker — see AVAILABLE_PAGES_SUPER below.
 export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports"];
 // "schedule:import" and "schedule:export" are special Schedule grants (FSR-SCH-024 /
 // 025). Only a Super Admin can give or take them, so they appear only in this list.
-export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "administrator"];
+export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "reportExport", "administrator"];
 
 // Readable names for the permission picker. Plain page names (store, supply, ...)
 // show as they are; the Schedule grants get a friendly label.
-const PAGE_LABELS = { "schedule:import": "Schedule import", "schedule:export": "Schedule export" };
+const PAGE_LABELS = { "schedule:import": "Schedule import", "schedule:export": "Schedule export", reportExport: "Report export" };
 export const pageLabel = (p) => PAGE_LABELS[p] || String(p ?? "");
 
 // Roles a super admin can demote an administrator into. Kept separate from
 // ALLOWED_SIGNUP_ROLES on the backend conceptually, but currently the same
 // set — update both places together if that ever changes.
-export const DEMOTABLE_ROLES = ["engineer", "receptionist"];
+export const DEMOTABLE_ROLES = ["engineer", "management"];
 
 // Roles a super admin can promote a user INTO from the "Administrator Role
 // Control" section. "administrator" keeps the original behaviour;
@@ -505,13 +505,13 @@ export const useAdminPage = () => {
   const selectedAssignUser = nonAdminUsers.find((u) => u.id === assignUserId);
 
   const assignablePages = availablePages.filter((p) => {
-    if (selectedAssignUser?.role === "receptionist" && p === "maintenance") return false;
+    if (selectedAssignUser?.role === "management" && p === "maintenance") return false;
     return !selectedAssignUser?.permissions.includes(p);
   }) || [];
 
   const selectedRemoveUser = nonAdminUsers.find((u) => u.id === removeUserId);
   const removablePages = (selectedRemoveUser?.permissions || []).filter((p) => {
-    if (selectedRemoveUser?.role === "receptionist" && p === "maintenance") return false;
+    if (selectedRemoveUser?.role === "management" && p === "maintenance") return false;
     return true;
   });
 
@@ -651,7 +651,7 @@ export const useSuperAdminPage = () => {
   const [promoteRole, setPromoteRole]     = useState("administrator");
   const [demoteUserId, setDemoteUserId]   = useState("");
   // The role to demote INTO. Must be chosen before confirming — there is no
-  // safe default to fall back to, since "engineer" vs "receptionist" changes
+  // safe default to fall back to, since "engineer" vs "management" changes
   // what the person can actually do day to day.
   const [demoteRole, setDemoteRole]       = useState("");
   const [confirmAction, setConfirmAction] = useState(null);
@@ -686,13 +686,13 @@ export const useSuperAdminPage = () => {
   // there's nothing left to "grant" by selecting it again.
   const assignablePages = availablePages.filter((p) => {
     if (selectedAssignUser?.role === "administrator" && p === "administrator") return false;
-    if (selectedAssignUser?.role === "receptionist"  && p === "maintenance")   return false;
+    if (selectedAssignUser?.role === "management"  && p === "maintenance")   return false;
     return !selectedAssignUser?.permissions.includes(p);
   }) || [];
 
   const selectedRemoveUser = permissionTargetUsers.find((u) => u.id === removeUserId);
   const removablePages = (selectedRemoveUser?.permissions || []).filter((p) => {
-    if (selectedRemoveUser?.role === "receptionist" && p === "maintenance") return false;
+    if (selectedRemoveUser?.role === "management" && p === "maintenance") return false;
     return true;
   });
 
