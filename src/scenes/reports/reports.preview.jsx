@@ -252,7 +252,7 @@ const handle = async (method, path, init) => {
     const files = isForm ? body.getAll("files").filter((f) => typeof f !== "string") : [];
 
     // Same checks as the real route, in the same order
-    if (previewRole !== "superadmin" && !PREVIEW_USER.permissions.includes("reportSubmit"))
+    if (previewRole !== "superadmin" && !(PREVIEW_USER.permissions.includes("reportSubmit") || PREVIEW_USER.permissions.includes("reports")))
       return json(403, { message: "You do not have permission to submit reports." });
     const blocked = files.find((f) => !ALLOWED.test(f.name));
     if (blocked) return json(400, { message: `"${blocked.name}" is not an allowed format.` });

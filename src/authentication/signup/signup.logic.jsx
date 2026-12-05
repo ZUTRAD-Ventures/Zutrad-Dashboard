@@ -15,7 +15,7 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 // NOTE: this list must stay in sync with ALLOWED_SIGNUP_ROLES on the backend
 // (auth.routes.js) — if you add a role here, add it there too, and vice versa.
 
-export const ROLES = ["engineer", "receptionist", "administrator"];
+export const ROLES = ["engineer", "management", "administrator"];
 
 
 // ── security constants ────────────────────────────────────────────────────────

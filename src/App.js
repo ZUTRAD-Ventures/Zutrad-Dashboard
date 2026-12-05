@@ -135,6 +135,16 @@ function App() {
         });
         if (!cancelled && (res.status === 401 || res.status === 403 || res.status === 404)) {
           handleLogout();
+        } else if (!cancelled && res.ok) {
+          // Pick up role / permission changes an admin made since the last login,
+          // so the UI never shows (or hides) things the server disagrees with.
+          const fresh = await res.json();
+          const stored = JSON.parse(localStorage.getItem("user") || "null");
+          if (stored) {
+            const merged = { ...stored, role: fresh.role, permissions: fresh.permissions || [], isActive: fresh.isActive };
+            localStorage.setItem("user", JSON.stringify(merged));
+            setCurrentUser(merged);
+          }
         }
       } catch {
         /* backend unreachable: keep the session */
@@ -234,7 +244,7 @@ function App() {
             element={protectAdmin(isSuperAdmin ? <SuperAdminPage /> : <AdminPage />)}
           />
 
-          {/* Admin-only — engineers/receptionists have no business here */}
+          {/* Admin-only — engineers/management have no business here */}
           <Route path="/users"        element={protect(<AllUsers />)} />
 
           {/* Available to all logged-in users */}
@@ -243,8 +253,8 @@ function App() {
 
           {/* Permission-gated — admins always through; others need the page granted */}
           <Route path="/reports"      element={protectPermission("reports", <ReportsPage />)} />
-          {/* Administrators and superadmins only — role is re-checked by the backend /schedules routes */}
-          <Route path="/schedule"     element={protectAdmin(<SchedulePage />)} />
+          {/* Every logged-in user. The /schedules routes limit non-admins to their own tasks. */}
+          <Route path="/schedule"     element={protect(<SchedulePage />)} />
           <Route path="/maintenance"  element={protect(<MaintenancePage />)} />
           <Route path="/supply"       element={protect(<SupplyPage />)} />
           <Route path="/store"        element={protect(<StorePage />)} />

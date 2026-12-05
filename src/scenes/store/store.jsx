@@ -30,6 +30,7 @@ import {
 } from "@mui/material";
 import { DataGrid } from "@mui/x-data-grid";
 import { tokens } from "../../theme";
+import { displayId } from "../../utils/displayId";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 import FileDownloadIcon from "@mui/icons-material/FileDownload";
@@ -106,7 +107,7 @@ const buildColumns = ({
   canSettle,
   openSettle,
 }) => [
-  { field: "id", headerName: "ID", width: 80 },
+  { field: "refNo", headerName: "ID", width: 90, renderCell: ({ row }) => displayId(row) },
   {
     field: "serialNumber",
     headerName: "Serial Number",

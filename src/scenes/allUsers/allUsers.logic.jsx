@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { displayId } from "../../utils/displayId";
 
 const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
@@ -26,7 +27,7 @@ const _download = (content, filename, type) => {
 const _exportToCSV = (rows) => {
   const headers = ["ID", "First Name", "Surname", "Email", "Role", "Permissions", "Status"];
   const csvRows = rows.map((r) => [
-    r.id,
+    displayId(r),
     r.firstName,
     r.surname,
     r.email,
@@ -72,6 +73,7 @@ const apiFetch = async (path, options = {}) => {
 
 const normalizeUser = (u) => ({
   id:           u._id  ?? u.id,
+  refNo:        u.refNo,
   firstName:    u.firstName,
   surname:      u.surname,
   email:        u.email,

@@ -216,7 +216,7 @@ const SuperAdminPage = () => {
         <StatCard icon={<GroupOutlinedIcon />} label="Total Users" value={users.length} accent={colors.grey[400]} colors={colors} />
         <StatCard icon={<AdminPanelSettingsOutlinedIcon />} label="Administrators" value={adminCount} accent={colors.greenAccent[500]} colors={colors} />
         <StatCard icon={<EngineeringOutlinedIcon />} label="Engineers" value={engineerCount} accent={colors.blueAccent[400]} colors={colors} />
-        <StatCard icon={<SupportAgentOutlinedIcon />} label="Receptionists" value={otherCount} accent={colors.greenAccent[400]} colors={colors} />
+        <StatCard icon={<SupportAgentOutlinedIcon />} label="Management" value={otherCount} accent={colors.greenAccent[400]} colors={colors} />
       </Stack>
 
       {/* ----------------------------------------------------------------
@@ -588,7 +588,7 @@ const SuperAdminPage = () => {
                   "& .MuiInputBase-input": { color: colors.grey[100] },
                 }}>
                 <MenuItem value="engineer">Engineer</MenuItem>
-                <MenuItem value="receptionist">Receptionist</MenuItem>
+                <MenuItem value="management">Management</MenuItem>
               </TextField>
               {selectedDemoteUser && (
                 <Alert severity="warning" sx={{ fontSize: "11px", py: "4px" }}>
@@ -613,12 +613,12 @@ const SuperAdminPage = () => {
       </SectionBox>
 
       {/* ----------------------------------------------------------------
-          SPECIAL PAGE ACCESS (engineers/receptionists)
+          SPECIAL PAGE ACCESS (engineers/management)
           ---------------------------------------------------------------- */}
       <SectionBox colors={colors} accentColor={colors.blueAccent[500]}>
         <SectionTitle
           title="Special Page Access"
-          subtitle="Grant or revoke page permissions for Admins, Staff, Engineers & Receptionists"
+          subtitle="Grant or revoke page permissions for Admins, Staff, Engineers & Management"
           colors={colors}
         />
 

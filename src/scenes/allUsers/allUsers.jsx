@@ -23,6 +23,7 @@ import {
 } from "@mui/material";
 import { DataGrid, GridToolbarColumnsButton, GridToolbarDensitySelector } from "@mui/x-data-grid";
 import { tokens } from "../../theme";
+import { displayId } from "../../utils/displayId";
 import AdminPanelSettingsOutlinedIcon from "@mui/icons-material/AdminPanelSettingsOutlined";
 import LockOpenOutlinedIcon from "@mui/icons-material/LockOpenOutlined";
 import EngineeringOutlinedIcon from "@mui/icons-material/EngineeringOutlined";
@@ -102,7 +103,7 @@ const AllUsers = () => {
 
   // ── columns ────────────────────────────────────────────────────────────────
   const columns = [
-    { field: "id", headerName: "ID", width: 60 },
+    { field: "refNo", headerName: "ID", width: 90, renderCell: ({ row }) => displayId(row) },
     {
       field: "name",
       headerName: "Name",

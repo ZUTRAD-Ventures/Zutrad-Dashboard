@@ -146,7 +146,7 @@ const AdminPage = () => {
         <StatCard icon={<GroupOutlinedIcon />} label="Total Users" value={totalUsers} accent={colors.grey[400]} colors={colors} />
         <StatCard icon={<AdminPanelSettingsOutlinedIcon />} label="Administrators" value={adminCount} accent={colors.greenAccent[500]} colors={colors} />
         <StatCard icon={<EngineeringOutlinedIcon />} label="Engineers" value={engineerCount} accent={colors.blueAccent[400]} colors={colors} />
-        <StatCard icon={<SupportAgentOutlinedIcon />} label="Receptionists" value={otherCount} accent={colors.greenAccent[400]} colors={colors} />
+        <StatCard icon={<SupportAgentOutlinedIcon />} label="Management" value={otherCount} accent={colors.greenAccent[400]} colors={colors} />
       </Stack>
 
       {/* ── SIGNUP REQUESTS ── */}
@@ -273,7 +273,7 @@ const AdminPage = () => {
       <SectionBox colors={colors} accentColor={colors.blueAccent[500]}>
         <SectionTitle
           title="Special Page Access"
-          subtitle="Grant or revoke page permissions for Engineers & Receptionists"
+          subtitle="Grant or revoke page permissions for Engineers & Management"
           colors={colors}
         />
 

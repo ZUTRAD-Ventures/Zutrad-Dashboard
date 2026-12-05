@@ -112,10 +112,10 @@ export const useClientMachinesLogic = () => {
   }, []);
 
   // ── permission flags ────────────────────────────────────────────────────
-  // Register machine: "store" permission OR admin/superadmin
-  const userCanRegisterMachine = isAdminOrSuper() || hasPermission("store");
-  // Edit machine: "store" permission OR admin/superadmin
-  const userCanEditMachine     = isAdminOrSuper() || hasPermission("store");
+  // Register machine: "maintenance" permission OR admin/superadmin (matches the backend)
+  const userCanRegisterMachine = isAdminOrSuper() || hasPermission("maintenance");
+  // Edit machine: "maintenance" permission OR admin/superadmin (matches the backend)
+  const userCanEditMachine     = isAdminOrSuper() || hasPermission("maintenance");
   // Delete machine: superadmin only
   const userCanDeleteMachine   = isSuperAdmin();
   // Import Excel: superadmin only

@@ -143,7 +143,7 @@ export const useReportsPage = () => {
   //   server still limits it to reports in the caller's own scope.
   // The server re-checks all of these; they only decide what the UI offers.
   const canViewReports = hasPermission("reports");
-  const canCreateReport = hasPermission("reportSubmit");
+  const canCreateReport = hasPermission("reports") || hasPermission("reportSubmit");
   const canApproveRole = isSuperAdmin();
   const canModerate = isSuperAdmin();
   const canExport = isAdminOrSuper() || hasPermission("reportExport");
@@ -182,6 +182,7 @@ export const useReportsPage = () => {
       return;
     }
     setFormOpen(true);
+    loadClients(); // refresh so the Client dropdown is never stale or empty
   };
 
   // rejection dialog
@@ -209,6 +210,31 @@ export const useReportsPage = () => {
 
   const closeToast = () => setToast((t) => ({ ...t, open: false }));
 
+  // Loads the client list for the Client dropdowns. Kept separate from
+  // fetchReports so a /clients failure is surfaced instead of silently
+  // leaving the dropdown empty, and so it can be retried when the form opens.
+  const [clientsError, setClientsError] = useState("");
+  const loadClients = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/clients`, { headers: authHeaders() });
+      if (!res.ok) {
+        const body = await safeJson(res);
+        throw new Error(
+          body.message ||
+            (res.status === 403
+              ? "You don't have permission to view the client list."
+              : `Failed to load clients (HTTP ${res.status}).`)
+        );
+      }
+      const data = await res.json();
+      setClients(data.map(normalizeClient));
+      setClientsError("");
+    } catch (err) {
+      setClientsError(err.message);
+      showToast(err.message, "error");
+    }
+  };
+
   // ---- fetch ------------------------------------------------------------------
   // The server filters by status and search text inside the caller's own record
   // scope, and returns the matching totals, so nothing out of scope reaches the
@@ -226,11 +252,11 @@ export const useReportsPage = () => {
       params.set("limit", String(PAGE_SIZE));
       const summaryParams = new URLSearchParams();
       if (search.trim()) summaryParams.set("q", search.trim());
-      const [reportsRes, summaryRes, clientsRes] = await Promise.all([
+      const [reportsRes, summaryRes] = await Promise.all([
         fetch(`${API_BASE}/reports?${params}`, { headers: authHeaders() }),
         fetch(`${API_BASE}/reports/summary?${summaryParams}`, { headers: authHeaders() }),
-        first ? fetch(`${API_BASE}/clients`, { headers: authHeaders() }) : Promise.resolve(null),
       ]);
+      if (first) loadClients(); // independent of the reports request; reports its own errors
       if (ticket !== latest.current) return;
 
       if (reportsRes.status === 403) throw new Error("You do not have access to the Report module.");
@@ -243,9 +269,6 @@ export const useReportsPage = () => {
       setHasMore(firstPage.length === PAGE_SIZE);
       setSummary(summaryRes.ok ? await summaryRes.json() : EMPTY_SUMMARY);
 
-      if (clientsRes) {
-        setClients(clientsRes.ok ? (await clientsRes.json()).map(normalizeClient) : []);
-      }
     } catch (err) {
       if (ticket !== latest.current) return;
       setLoadError(err.message);
@@ -841,6 +864,7 @@ export const useReportsPage = () => {
     filtered,
     counts,
     clients,
+    clientsError,
     loading,
     loadError,
     hasMore,

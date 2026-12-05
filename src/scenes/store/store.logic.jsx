@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react";
+import { displayId } from "../../utils/displayId";
 import { hasPermission, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { formatDate } from "../../utils/dateFormat";
 import { notifyStoreChanged } from "../../utils/eventbus";
@@ -172,7 +173,7 @@ const downloadCsv = (rows, filename) => {
     headers.join(","),
     ...rows.map((r) =>
       [
-        r.id ?? r._id,
+        displayId(r),
         r.serialNumber,
         r.partNumber,
         r.machinePart,

@@ -18,6 +18,7 @@ import {
   DialogActions,
 } from "@mui/material";
 import { tokens } from "../../theme";
+import { displayId } from "../../utils/displayId";
 import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutlineOutlined";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
@@ -289,7 +290,7 @@ const AllClients = () => {
                   }}
                   onClick={() => toggleExpand(client.id)}
                 >
-                  <Typography color={colors.grey[600]} minWidth="28px" fontSize="12px">#{client.id}</Typography>
+                  <Typography color={colors.grey[600]} minWidth="84px" fontSize="12px">{displayId(client)}</Typography>
                   <Typography color={colors.greenAccent[300]} fontWeight="700" flex={1.2} fontSize="14px">
                     {client.companyName}
                   </Typography>

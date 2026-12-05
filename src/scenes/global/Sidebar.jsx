@@ -299,10 +299,8 @@ const Sidebar = ({ currentUser }) => {
           {hasPermission("reports") && (
             <Item title="Reports" to="/reports" icon={<ReceiptOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} badgeCount={pendingReportCount} badgeColor="warn" />
           )}
-          {/* Schedule — admins/superadmins only; sits between Reports and Supply */}
-          {isAdmin && (
-            <Item title="Schedule" to="/schedule" icon={<EventNoteOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
-          )}
+          {/* Schedule: every logged-in user sees their own tasks; admins see everyone's */}
+          <Item title="Schedule" to="/schedule" icon={<EventNoteOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Supply / Invoices" to="/supply" icon={<LocalShippingOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
           <Item title="Store" to="/store" icon={<StorefrontOutlinedIcon />} selected={selected} setSelected={setSelected} isCollapsed={isCollapsed} />
 

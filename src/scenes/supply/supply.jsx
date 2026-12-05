@@ -14,6 +14,7 @@ import {
   GridToolbarDensitySelector,
 } from "@mui/x-data-grid";
 import { tokens } from "../../theme";
+import { displayId } from "../../utils/displayId";
 
 // ── icons ─────────────────────────────────────────────────────────────────────
 import KeyboardArrowDownIcon      from "@mui/icons-material/KeyboardArrowDown";
@@ -90,7 +91,7 @@ const SupplyPage = () => {
 
   // ── column definitions ─────────────────────────────────────────────────────
   const columns = [
-    { field: "_id", headerName: "ID", width: 60 },
+    { field: "refNo", headerName: "ID", width: 90, renderCell: ({ row }) => displayId(row) },
 
     {
       field: "goodsSupplied",

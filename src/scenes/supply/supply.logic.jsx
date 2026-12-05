@@ -4,6 +4,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState, useMemo, useEffect, useRef } from "react";
+import { displayId } from "../../utils/displayId";
 import { hasPermission, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { notifySupplyChanged } from "../../utils/eventbus";
 import PictureAsPdfOutlinedIcon from "@mui/icons-material/PictureAsPdfOutlined";
@@ -169,7 +170,7 @@ export const exportCSV = (rows) => {
     "Client", "Supply Date", "Taken From", "Transfer Note", "Logged By", "Attachments",
   ];
   const data = rows.map((r) => [
-    r.id ?? r._id,
+    displayId(r),
     r.goodsSupplied,
     r.serialNumber ?? "",
     r.partNumber,
