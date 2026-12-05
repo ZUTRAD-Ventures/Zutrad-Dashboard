@@ -846,8 +846,6 @@ export const useReportsPage = () => {
     hasMore,
     loadingMore,
     loadMore,
-    // re-runs the first load (list, totals and clients); used by the "Try again" button on the load-error state
-    reload: () => fetchReports({ first: true }),
 
     // search/tab filter state
     search,
