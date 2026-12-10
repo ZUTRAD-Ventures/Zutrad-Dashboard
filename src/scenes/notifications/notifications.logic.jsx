@@ -105,6 +105,7 @@ const TYPE_TO_SETTING = {
 export const applyNotificationSettings = (notifications, settings) => {
   if (!settings) return notifications;
   return notifications.filter((n) => {
+    if (n.event === "machine_part_borrowed") return true; // Required operational owner notice (FSR-SUP-047).
     const settingKey = TYPE_TO_SETTING[n.type];
     if (!settingKey) return true; // not gated by any toggle
     return settings[settingKey] !== false;
@@ -206,8 +207,9 @@ const buildSupplyNotifications = (notifications, supplies = [], dateFormat) => {
   });
 };
 
-const buildLowStockNotification = (notifications, storeItems = []) => {
-  const lowStockItems = storeItems.filter((item) => item.quantity <= 2);
+const buildLowStockNotification = (notifications, storeItems = [], stored = []) => {
+  const reported=new Set(stored.filter(n=>n.event==="store_low_stock").map(n=>String(n.allocationId)));
+  const lowStockItems = storeItems.filter((item) => item.quantity <= (item.lowStockThreshold??2) && !reported.has(String(item._id??item.id)));
   if (lowStockItems.length > 0) {
     const itemList = lowStockItems.slice(0, 3).map((i) => `${i.machinePart}`).join(", ");
     const more = lowStockItems.length > 3 ? ` and ${lowStockItems.length - 3} more` : "";
@@ -240,7 +242,8 @@ const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
   rows.forEach((n) => {
     notifications.push({
       id: `${SCHEDULE_ID_PREFIX}${n._id}`,
-      type: "schedule",
+      type: n.event === "store_low_stock" ? "alert" : n.type === "supply" || n.event === "machine_part_borrowed" ? "supply" : "schedule",
+      event: n.event,
       title: n.title,
       message: n.message,
       link: n.restricted ? "" : n.link || "",
@@ -272,7 +275,7 @@ export const generateNotifications = ({ reports = [], maintenances = [], supplie
   buildReportNotifications(notifications, reports, dateFormat);
   buildMaintenanceNotifications(notifications, maintenances, dateFormat);
   buildSupplyNotifications(notifications, supplies, dateFormat);
-  buildLowStockNotification(notifications, storeItems);
+  buildLowStockNotification(notifications, storeItems, scheduleNotifs);
   buildSignupNotifications(notifications, signups, dateFormat);
   buildScheduleNotifications(notifications, scheduleNotifs, dateFormat);
 

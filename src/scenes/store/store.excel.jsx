@@ -15,6 +15,8 @@ export const ACCEPTED_EXT = [".xlsx", ".xls", ".csv"];
 // spaces, dots, underscores and punctuation ("Part No." == "part_no").
 const HEADER_ALIASES = {
   serialNumber: ["serialnumber", "serialno", "serialnum", "serial", "sn", "slno"],
+  // OPTIONAL (FSR-SUP-031): "Part" (default) or "Consumable". Consumables carry no part number.
+  itemType:     ["itemtype", "kind", "itemkind", "stocktype"],
   partNumber:   ["partnumber", "partno", "partnum", "part", "pn", "partcode", "sku"],
   machinePart:  ["description", "machinepart", "partdescription", "partname", "item", "items", "product", "goods"],
   machine:      ["machine", "machinetype", "type", "machinemodel"],
@@ -25,10 +27,12 @@ const HEADER_ALIASES = {
 
 // Columns that must exist. (Machine becomes optional when the caller passes a
 // defaultMachine — e.g. the machine tab the user is currently on.)
-const REQUIRED_FIELDS = ["serialNumber", "partNumber", "machinePart", "machine", "quantity"];
+// (Part Number is checked per row: parts need one, consumables do not.)
+const REQUIRED_FIELDS = ["serialNumber", "machinePart", "machine", "quantity"];
 
 export const FIELD_LABELS = {
   serialNumber: "Serial Number",
+  itemType: "Item Type",
   partNumber: "Part Number",
   machinePart: "Description",
   machine: "Machine",
@@ -127,7 +131,11 @@ export const parseStoreFile = async (file, machineTypes, existing = [], opts = {
     const errors = [];
 
     const serialNumber = text(get("serialNumber"));
-    const partNumber = text(get("partNumber"));
+    const itemTypeRaw = norm(get("itemType"));
+    const itemType = itemTypeRaw === "" || itemTypeRaw === "part" || itemTypeRaw === "parts" ? "part"
+      : itemTypeRaw === "consumable" || itemTypeRaw === "consumables" ? "consumable" : null;
+    // a consumable never carries a part number, even if the sheet has one
+    const partNumber = itemType === "consumable" ? "" : text(get("partNumber"));
     const machinePart = text(get("machinePart"));
     const quantity = parseQuantity(get("quantity"));
 
@@ -139,7 +147,8 @@ export const parseStoreFile = async (file, machineTypes, existing = [], opts = {
     const client = clientRaw ? clientByName.get(norm(clientRaw)) : "";
 
     if (!serialNumber) errors.push("Serial Number is empty");
-    if (!partNumber) errors.push("Part Number is empty");
+    if (itemType === null) errors.push('Item Type must be "Part" or "Consumable"');
+    else if (itemType === "part" && !partNumber) errors.push("Part Number is empty");
     if (!machinePart) errors.push("Description is empty");
     if (quantity === null) errors.push("Quantity must be a number that is 0 or greater");
     if (clientRaw && !client) errors.push(`Client "${clientRaw}" not found`);
@@ -155,7 +164,7 @@ export const parseStoreFile = async (file, machineTypes, existing = [], opts = {
 
     return {
       rowNum: headerIdx + 2 + i, // spreadsheet row number as the user sees it
-      data: { serialNumber, partNumber, machinePart, machine: machine ?? machineRaw, quantity, client: client ?? clientRaw },
+      data: { serialNumber, itemType: itemType ?? "part", partNumber, machinePart, machine: machine ?? machineRaw, quantity, client: client ?? clientRaw },
       errors,
       duplicate,
     };
@@ -168,14 +177,16 @@ export const parseStoreFile = async (file, machineTypes, existing = [], opts = {
 export const downloadStoreTemplate = async (machineTypes) => {
   const XLSX = await import("xlsx");
   const ws = XLSX.utils.aoa_to_sheet([
-    ["Serial Number", "Part Number", "Description", "Machine", "Quantity", "Client"],
-    ["SN-1001", "PR-1001", "Printer ribbon", machineTypes[0] ?? "Macsa ID", 12, ""],
+    ["Serial Number", "Item Type", "Part Number", "Description", "Machine", "Quantity", "Client"],
+    ["SN-1001", "Part", "PR-1001", "Printer ribbon", machineTypes[0] ?? "Macsa ID", 12, ""],
+    ["CN-2001", "Consumable", "", "Cleaning solvent", machineTypes[0] ?? "Macsa ID", 6, ""],
   ]);
-  ws["!cols"] = [{ wch: 18 }, { wch: 16 }, { wch: 32 }, { wch: 16 }, { wch: 10 }, { wch: 30 }];
+  ws["!cols"] = [{ wch: 18 }, { wch: 12 }, { wch: 16 }, { wch: 32 }, { wch: 16 }, { wch: 10 }, { wch: 30 }];
 
   const help = XLSX.utils.aoa_to_sheet([
     ["How to fill in the Store sheet"],
-    ["Required: Serial Number, Part Number, Description, Machine, Quantity."],
+    ["Required: Serial Number, Description, Machine, Quantity. Part Number is required for parts."],
+    ["Item Type is optional: Part (default) or Consumable. A consumable has no Part Number."],
     ["Machine must be one of the names on the 'Machines' sheet.  Quantity must be 0 or more."],
     ["Client is optional: leave it blank for general stock, or type an existing client name exactly."],
     ["Rows whose Serial Number + Part Number + Machine already exist in the Store are flagged as possible duplicates."],

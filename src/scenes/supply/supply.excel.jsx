@@ -19,7 +19,7 @@ const HEADER_ALIASES = {
   quantity:      ["quantity", "qty", "units", "amount", "qtysupplied"],
   client:        ["client", "clientname", "company", "companyname", "customer"],
   supplyDate:    ["supplydate", "date", "datesupplied", "supplieddate", "deliverydate"],
-  // OPTIONAL columns — stock taken from ANOTHER client's holding (creates an
+  // OPTIONAL columns, stock taken from ANOTHER client's holding (creates an
   // "owed" record for that client, see supply.logic.jsx backend guide).
   takenFrom:     ["takenfrom", "takenfromclient", "sourceclient", "borrowedfrom", "takenfromoptional"],
   transferNote:  ["transfernote", "note", "notes", "reason", "transferreason", "transfernoteoptional"],
@@ -89,7 +89,7 @@ export const normalizeDate = (value) => {
 const parseQuantity = (value) => {
   if (value === null || value === undefined || value === "") return null;
   const n = typeof value === "number" ? value : Number(String(value).replace(/,/g, "").trim());
-  if (!Number.isFinite(n) || n <= 0) return null;
+  if (!Number.isSafeInteger(n) || n <= 0) return null;
   return n;
 };
 
@@ -204,8 +204,9 @@ export const parseSupplyFile = async (file, clients, existing = [], opts = {}) =
       else if (!takenFrom) errors.push(`Taken From client "${takenFromName}" not found`);
       else if (client && takenFrom.id === client.id) errors.push("Taken From can't be the same as Client");
     }
-    const transferNote = takenFromName ? text(get("transferNote")) || "Imported from Excel" : "";
+    const transferNote = takenFromName ? text(get("transferNote")) : "";
 
+    if(takenFromName && transferNote.length<3) errors.push("Borrowing requires a real justification");
     let duplicate = false;
     if (!errors.length) {
       const k = keyOf(goodsSupplied, partNumber, quantity, String(client.id), supplyDate, String(takenFrom?.id ?? ""));
@@ -244,7 +245,7 @@ export const downloadSupplyTemplate = async (clients) => {
     ["Required: Goods Supplied, Part Number, Quantity, Client, Supply Date (DD/MM/YYYY)."],
     ["Optional: Taken From = the client whose stock you took this from. Leave blank for normal supply."],
     ["When Taken From is filled in, that client is recorded as OWED the quantity until it is replaced."],
-    ["Optional: Transfer Note = why (e.g. urgent job). Defaults to 'Imported from Excel'."],
+    ["Optional: Transfer Note = why (e.g. urgent job). Required for borrowing; no default reason."],
     ["Client names must match the 'Clients' sheet exactly. Only the first sheet is imported."],
   ]);
   help["!cols"] = [{ wch: 100 }];

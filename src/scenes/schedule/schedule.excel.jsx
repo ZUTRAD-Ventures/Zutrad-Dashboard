@@ -48,7 +48,7 @@ const buildKey = (y, m, d) => {
 };
 
 // Excel date cells arrive as serial numbers; typed text can be 2026-12-31 or
-// 31/12/2026 (day first — same as the app's default date format).
+// 31/12/2026 (day first, same as the app's default date format).
 const parseDueDate = (value) => {
   if (value instanceof Date && !isNaN(value)) {
     return buildKey(value.getFullYear(), value.getMonth() + 1, value.getDate());
@@ -187,7 +187,7 @@ export const parseScheduleFile = async (file, assignees = [], existing = []) => 
         const exact = byFull.get(key) ?? [];
         const matches = exact.length ? exact : byReversed.get(key) ?? [];
         if (matches.length === 1) user = matches[0];
-        else if (matches.length > 1) errors.push(`"${assigneeText}" matches more than one person — use their email`);
+        else if (matches.length > 1) errors.push(`"${assigneeText}" matches more than one person, use their email`);
         else errors.push(`Person "${assigneeText}" not found`);
       }
     }

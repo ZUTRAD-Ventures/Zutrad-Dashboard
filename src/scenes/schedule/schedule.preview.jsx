@@ -49,7 +49,7 @@ export const seedSchedulePreviewSession = () => {
     // eslint-disable-next-line no-console
     console.info("[schedule preview] signed in as fake superadmin (dev only)");
   } catch {
-    /* storage unavailable — nothing to seed */
+    /* storage unavailable, nothing to seed */
   }
 };
 
