@@ -22,7 +22,7 @@
 import { useState, useEffect, useRef } from "react";
 import {
   Box, Typography, useTheme, Button, TextField, MenuItem, Collapse,
-  IconButton, Chip, Snackbar, Alert, Stack, Divider, CircularProgress,
+  Chip, Snackbar, Alert, Stack, Divider, CircularProgress,
   Dialog, DialogTitle, DialogContent, DialogContentText, DialogActions,
   Table, TableHead, TableBody, TableRow, TableCell, TableContainer,
   LinearProgress, TablePagination, Skeleton,
@@ -218,7 +218,7 @@ const SchedulePage = () => {
   } = useSchedulePage();
   const [view, setView] = useState("active"); // "active" | "archive" (FSR-SCH-023)
   const { formatDate, formatDateTime } = useDateFormat();
-  const showKey = (key) => (key ? formatDate(`${String(key).slice(0, 10)}T12:00:00.000Z`) : "—"); // "YYYY-MM-DD" to the user's date format
+  const showKey = (key) => (key ? formatDate(`${String(key).slice(0, 10)}T12:00:00.000Z`) : "-"); // "YYYY-MM-DD" to the user's date format
   const assigneeName = (id) => {
     const u = assignees.find((x) => x.id === id);
     return u ? fullName(u) : "";
@@ -459,7 +459,7 @@ const SchedulePage = () => {
           <Stack spacing={2} divider={<Divider sx={{ borderColor: ui.line }} />}>
             {corrections.map((c) => {
               const names = { title: "Title", description: "Description", dueDate: "Due date", assignedTo: "Assignee" };
-              const show = (k, v) => (k === "assignedTo" ? (assigneeName(v) || "—") : (v === "" ? "(blank)" : String(v)));
+              const show = (k, v) => (k === "assignedTo" ? (assigneeName(v) || "-") : (v === "" ? "(blank)" : String(v)));
               return (
                 <Box key={c._id}>
                   <Typography color={a11y.accent} fontWeight="700" fontSize="13.5px">
@@ -1068,11 +1068,11 @@ const SchedulePage = () => {
                       return (
                         <TableRow key={r.rowNum} sx={bad ? { backgroundColor: `${colors.redAccent[900]}66` } : undefined}>
                           <TableCell sx={cell}>{r.rowNum}</TableCell>
-                          <TableCell sx={cell}>{r.data.title || "—"}</TableCell>
-                          <TableCell sx={cell}>{r.data.assigneeName || r.data.assigneeText || "—"}</TableCell>
-                          <TableCell sx={cell}>{r.data.dueDate || "—"}</TableCell>
+                          <TableCell sx={cell}>{r.data.title || "-"}</TableCell>
+                          <TableCell sx={cell}>{r.data.assigneeName || r.data.assigneeText || "-"}</TableCell>
+                          <TableCell sx={cell}>{r.data.dueDate || "-"}</TableCell>
                           <TableCell sx={{ ...cell, maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {r.data.description || "—"}
+                            {r.data.description || "-"}
                           </TableCell>
                           <TableCell sx={{ ...cell, minWidth: 140, color: bad ? a11y.danger : r.duplicate ? colors.grey[200] : colors.greenAccent[300] }}>
                             {bad ? r.errors.join("; ") : r.duplicate ? "Duplicate (rejected)" : r.nonWorking ? `OK, due on ${r.nonWorking}` : "OK"}
@@ -1314,10 +1314,10 @@ const SchedulePage = () => {
                       <Box key={h._id} sx={{ border: `1px solid ${ui.line}`, borderRadius: "8px", p: "12px 14px" }}>
                         <Typography fontSize="13.5px" fontWeight={600} color={colors.grey[100]}>
                           {(h.kinds || []).includes("reassign") && (h.kinds || []).includes("edit") ? "Edited and reassigned" : (h.kinds || []).includes("reassign") ? "Reassigned" : "Edited"}
-                          {" by "}{h.actedBy?.name || "—"}
+                          {" by "}{h.actedBy?.name || "-"}
                         </Typography>
                         <Typography fontSize="12px" color={a11y.muted} mb="6px" sx={NUMERIC}>
-                          {formatDateTime(h.at)} · approved by {h.approvedBy?.name || "—"}
+                          {formatDateTime(h.at)} · approved by {h.approvedBy?.name || "-"}
                         </Typography>
                         <Typography fontSize="12.5px" color={colors.grey[200]} mb="6px">Reason: {h.reason}</Typography>
                         {(h.changes || []).map((c) => {
@@ -1356,7 +1356,7 @@ const SchedulePage = () => {
                       </Typography>
                       {ev.type === "created" && (
                         <Typography fontSize="12.5px" color={colors.grey[200]} mt="4px" sx={{ wordBreak: "break-word" }}>
-                          Assigned to {d.assignee?.name ?? "—"} · Due {showKey(d.dueDate)}
+                          Assigned to {d.assignee?.name ?? "-"} · Due {showKey(d.dueDate)}
                           {d.replaces?.title ? ` · Replaces “${d.replaces.title}”` : ""}
                         </Typography>
                       )}
@@ -1386,7 +1386,7 @@ const SchedulePage = () => {
                       )}
                       {ev.type === "replacement_created" && (
                         <Typography fontSize="12.5px" color={colors.grey[200]} mt="4px" sx={{ wordBreak: "break-word" }}>
-                          “{d.title}” · assigned to {d.assignee?.name ?? "—"}
+                          “{d.title}” · assigned to {d.assignee?.name ?? "-"}
                         </Typography>
                       )}
                       {ev.reason && (

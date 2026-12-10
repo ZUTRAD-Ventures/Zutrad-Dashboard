@@ -4,7 +4,7 @@ import { hasPermission, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { formatDate } from "../../utils/dateFormat";
 import { notifyStoreChanged } from "../../utils/eventbus";
 import { parseStoreFile, downloadStoreTemplate } from "./store.excel";
-import { fetchOwedList, repayOwed, owedByPart, partKey, canRecordTransfers } from "../supply/supply.owed";
+import { fetchOwedList, owedByPart, partKey, canRecordTransfers } from "../supply/supply.owed";
 
 const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
@@ -235,13 +235,14 @@ export const useStorePage = () => {
   const [settleDialog, setSettleDialog] = useState({
     open: false, partNumber: "", description: "", restocked: null, options: [], error: "",
   });
-  const [settling, setSettling] = useState(false);
+  const [settling] = useState(false);
   const canSettle = canRecordTransfers();
   const [submitting, setSubmitting] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState({ open: false, title: "", message: "" });
   const confirmDialogAction = useRef(null);
 
   const [form, setForm] = useState({
+    itemType: "part",
     serialNumber: "",
     partNumber: "",
     machinePart: "",
@@ -341,8 +342,9 @@ export const useStorePage = () => {
       return;
     }
 
-    const { serialNumber, partNumber, machinePart, machine, quantity } = form;
-    if (!serialNumber || !partNumber || !machinePart || !machine || quantity === "") {
+    const { itemType, serialNumber, partNumber, machinePart, machine, quantity } = form;
+    const needsPartNumber = itemType !== "consumable";
+    if (!serialNumber || (needsPartNumber && !partNumber) || !machinePart || !machine || quantity === "") {
       setFormErrorOrAlert("All fields are required.");
       return;
     }
@@ -358,8 +360,9 @@ export const useStorePage = () => {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
+          itemType,
           serialNumber,
-          partNumber,
+          partNumber: needsPartNumber ? partNumber : "",
           machinePart,
           machine,
           quantity: qtyNum,
@@ -371,8 +374,9 @@ export const useStorePage = () => {
 
       setItems((prev) => [data, ...prev]);
       notifyStoreChanged();
-      if (qtyNum > 0) offerSettle(data.partNumber, data.machinePart, qtyNum);
+      if (qtyNum > 0) offerSettle(data.serialNumber, data.machinePart, qtyNum);
       setForm({
+        itemType,
         serialNumber: "",
         partNumber: "",
         machinePart: "",
@@ -426,7 +430,7 @@ export const useStorePage = () => {
       setItems((prev) => prev.map((item) => (item._id === id ? data : item)));
       notifyStoreChanged();
       // Stock went UP for a part we owe clients → ask if it's the replacement
-      if (delta > 0) offerSettle(data.partNumber, data.machinePart, delta);
+      if (delta > 0) offerSettle(data.serialNumber, data.machinePart, delta);
     } catch (err) {
       setItems(prevItems); // rollback
       alert(err.message);
@@ -495,7 +499,7 @@ export const useStorePage = () => {
     const options = group.entries.map((e) => {
       const q = Math.min(e.owed, left);
       left -= q;
-      return { clientId: e.clientId, companyName: e.companyName, goodsSupplied: e.goodsSupplied, partNumber: e.partNumber, owed: e.owed, quantity: String(q) };
+      return { clientId: e.clientId, companyName: e.companyName, goodsSupplied: e.goodsSupplied, serialNumber: e.serialNumber, owed: e.owed, quantity: String(q) };
     });
     setSettleDialog({ open: true, partNumber: partKey(partNumber), description, restocked, options, error: "" });
   };
@@ -536,35 +540,19 @@ export const useStorePage = () => {
       return;
     }
 
-    setSettling(true);
-    try {
-      for (const o of picks) {
-        await repayOwed({
-          clientId: o.clientId,
-          partNumber: o.partNumber,
-          goodsSupplied: o.goodsSupplied,
-          quantity: o.qty,
-          note: "Replaced from Store restock",
-        });
-      }
-      await fetchOwed();
-      setSettleDialog({ open: false, partNumber: "", description: "", restocked: null, options: [], error: "" });
-      setSuccessMsg(`Recorded ${total} unit${total !== 1 ? "s" : ""} as replaced.`);
-      setTimeout(() => setSuccessMsg(""), 3000);
-    } catch (err) {
-      // some clients may already have been settled before the error
-      await fetchOwed();
-      setSettleDialog((d) => ({ ...d, error: err.message }));
-    } finally {
-      setSettling(false);
-    }
+    // A repayment now needs a receipt or a stock source and a different Super Admin's
+    // approval (FSR-SUP-011), so it is requested from the Supply page, not settled here.
+    setSettleDialog((d) => ({
+      ...d,
+      error: "Repayments are now requested from the Supply page (Owed to clients > Repay). They need a receipt or a stock source and a different Super Admin's approval.",
+    }));
   };
 
   // ---- derived data: summary counts (always across ALL items) ----------------
   const summary = useMemo(() => {
     const totalParts = items.length;
     const totalQuantity = items.reduce((sum, i) => sum + i.quantity, 0);
-    const lowStockCount = items.filter((i) => i.quantity <= LOW_STOCK_THRESHOLD).length;
+    const lowStockCount = items.filter((i) => i.quantity <= (i.lowStockThreshold??LOW_STOCK_THRESHOLD)).length;
     return { totalParts, totalQuantity, lowStockCount };
   }, [items]);
 
@@ -576,12 +564,12 @@ export const useStorePage = () => {
       const matchesSearch =
         !q ||
         item.machinePart.toLowerCase().includes(q) ||
-        item.partNumber.toLowerCase().includes(q) ||
+        (item.partNumber ?? "").toLowerCase().includes(q) ||
         item.serialNumber.toLowerCase().includes(q) ||
         item.machine.toLowerCase().includes(q) ||
         (item.client?.companyName ?? "").toLowerCase().includes(q);
-      const matchesLowStock = !lowStockOnly || item.quantity <= LOW_STOCK_THRESHOLD;
-      const matchesOwed = !owedOnly || (owedMap.get(partKey(item.partNumber))?.total ?? 0) > 0;
+      const matchesLowStock = !lowStockOnly || item.quantity <= (item.lowStockThreshold??LOW_STOCK_THRESHOLD);
+      const matchesOwed = !owedOnly || (owedMap.get(partKey(item.serialNumber))?.total ?? 0) > 0;
       return matchesMachine && matchesSearch && matchesLowStock && matchesOwed;
     });
   }, [items, isAllTab, currentMachineType, search, lowStockOnly, owedOnly, owedMap]);
@@ -591,7 +579,7 @@ export const useStorePage = () => {
   const rows = useMemo(
     () =>
       filtered.map((item) => {
-        const group = owedMap.get(partKey(item.partNumber));
+        const group = owedMap.get(partKey(item.serialNumber));
         const owedQty = group?.total ?? 0;
         return {
           ...item,
@@ -682,6 +670,7 @@ export const useStorePage = () => {
       .filter((r) => !r.errors.length && !(skipDuplicates && r.duplicate))
       .map(({ data }) => ({
         serialNumber: data.serialNumber,
+        itemType: data.itemType,
         partNumber: data.partNumber,
         machinePart: data.machinePart,
         machine: data.machine,

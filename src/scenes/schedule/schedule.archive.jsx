@@ -75,14 +75,14 @@ const ArchiveRow = ({ t, colors, a11y, canSeeCorrections, formatDate, formatDate
           {!cancelled && (
             <Typography sx={line}>
               Completed {formatDateTime(t.completedAt)}; approved by {fullName(t.completedBy)}
-              {t.completionNote ? ` — note: ${t.completionNote}` : ""}
+              {t.completionNote ? ` · note: ${t.completionNote}` : ""}
             </Typography>
           )}
           {cancelled && (
             <Typography sx={line}>
               Cancelled {formatDateTime(t.cancelledAt)}; approved by {fullName(t.cancelledBy)}
               {t.cancellationRequestedBy ? `, requested by ${fullName(t.cancellationRequestedBy)}` : ""}
-              {t.cancellationReason ? ` — reason: ${t.cancellationReason}` : ""}
+              {t.cancellationReason ? ` · reason: ${t.cancellationReason}` : ""}
             </Typography>
           )}
           {log.length > 0 && (
@@ -103,7 +103,7 @@ const ArchiveRow = ({ t, colors, a11y, canSeeCorrections, formatDate, formatDate
             {hist.error && <Typography sx={{ ...line, color: a11y.danger }}>{hist.error}</Typography>}
             {(hist.events ?? []).map((ev, i) => (
               <Typography key={i} sx={line}>
-                {formatDateTime(ev.at)} · {HISTORY_TITLES[ev.type] ?? ev.type}{ev.actor ? ` · ${ev.actor.name}` : ""}{ev.reason ? ` — ${ev.reason}` : ""}
+                {formatDateTime(ev.at)} · {HISTORY_TITLES[ev.type] ?? ev.type}{ev.actor ? ` · ${ev.actor.name}` : ""}{ev.reason ? ` · ${ev.reason}` : ""}
               </Typography>
             ))}
           </Box>
@@ -112,7 +112,7 @@ const ArchiveRow = ({ t, colors, a11y, canSeeCorrections, formatDate, formatDate
               <Typography sx={{ ...line, fontWeight: 700 }}>Corrections</Typography>
               {corrs.map((c) => (
                 <Typography key={c._id} sx={line}>
-                  {formatDateTime(c.createdAt)} proposed by {fullName(c.proposedBy)} ({(c.kinds ?? []).join(", ")}) — {c.status}
+                  {formatDateTime(c.createdAt)} proposed by {fullName(c.proposedBy)} ({(c.kinds ?? []).join(", ")}) · {c.status}
                   {c.reason ? `: ${c.reason}` : ""}
                 </Typography>
               ))}

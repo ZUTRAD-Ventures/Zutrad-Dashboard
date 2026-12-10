@@ -115,6 +115,7 @@ const buildColumns = ({
     cellClassName: "name-column--cell",
   },
   { field: "partNumber", headerName: "Part Number", flex: 1 },
+  { field: "itemType", headerName: "Type", width: 110, valueGetter: (params) => (params.row.itemType === "consumable" ? "Consumable" : "Part") },
   { field: "machinePart", headerName: "Description", flex: 1.5 },
   {
     field: "clientName",
@@ -139,7 +140,7 @@ const buildColumns = ({
     align: "left",
     sortComparator: (a, b) => a - b,
     renderCell: ({ row }) => {
-      const low = row.quantity <= LOW_STOCK_THRESHOLD;
+      const low = row.quantity <= (row.lowStockThreshold??LOW_STOCK_THRESHOLD);
       return (
         <Box display="flex" alignItems="center" gap="6px">
           <IconButton
@@ -197,7 +198,7 @@ const buildColumns = ({
             icon={<SwapHorizOutlinedIcon />}
             label={`Owed ${row.owedQty}${row.freeQty < 0 ? " · short" : ""}`}
             size="small"
-            onClick={canSettle ? () => openSettle(row.partNumber, row.machinePart, null) : undefined}
+            onClick={canSettle ? () => openSettle(row.serialNumber, row.machinePart, null) : undefined}
             sx={{
               backgroundColor: colors.redAccent[800],
               color: colors.redAccent[200],
@@ -405,7 +406,7 @@ const StorePage = () => {
         />
         <SummaryCard
           icon={<WarningAmberIcon fontSize="inherit" />}
-          label={`Low Stock (≤ ${LOW_STOCK_THRESHOLD})`}
+          label="Low Stock (item-type threshold)"
           value={summary.lowStockCount}
           accent="#c0392b"
           colors={colors}
@@ -503,7 +504,13 @@ const StorePage = () => {
             borderTop={`1px solid ${colors.primary[300]}`}
           >
             <TextField variant="filled" label="Serial Number" name="serialNumber" value={form.serialNumber} onChange={handleFormChange} fullWidth />
-            <TextField variant="filled" label="Part Number" name="partNumber" value={form.partNumber} onChange={handleFormChange} fullWidth />
+            <TextField select variant="filled" label="Item type" name="itemType" value={form.itemType} onChange={handleFormChange} fullWidth>
+              <MenuItem value="part">Part</MenuItem>
+              <MenuItem value="consumable">Consumable</MenuItem>
+            </TextField>
+            {form.itemType !== "consumable" && (
+              <TextField variant="filled" label="Part Number" name="partNumber" value={form.partNumber} onChange={handleFormChange} fullWidth />
+            )}
             <TextField variant="filled" label="Description" name="machinePart" value={form.machinePart} onChange={handleFormChange} fullWidth />
             <TextField
               variant="filled"

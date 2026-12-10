@@ -12,7 +12,7 @@ const authHeaders = () => ({
   Authorization: `Bearer ${getToken()}`,
 });
 
-// Auth header WITHOUT Content-Type — used for FormData (file upload) requests.
+// Auth header WITHOUT Content-Type, used for FormData (file upload) requests.
 // WHY: when the body is a FormData, the browser must generate the
 // "multipart/form-data; boundary=..." header itself. If we set Content-Type
 // manually the boundary is lost and the server (multer) rejects the request.
@@ -81,7 +81,7 @@ const currentUserId = () => {
 };
 
 /* =========================================================================
-   STATUS STYLING HELPERS — colors/icons keyed by report status.
+   STATUS STYLING HELPERS, colors/icons keyed by report status.
    ========================================================================= */
 
 // Reports per request; must not exceed the server's MAX_PAGE_SIZE (200).
@@ -114,7 +114,7 @@ export const getTabColor = (tab, colors) => {
 };
 
 /* =========================================================================
-   NORMALIZATION — Mongo gives us `_id`; the UI (and CSV export) expect
+   NORMALIZATION, Mongo gives us `_id`; the UI (and CSV export) expect
    `id`. Without this, every report.id reference in ReportsPage.jsx
    (card key, delete/approve/reject handlers) is undefined.
    ========================================================================= */
@@ -122,7 +122,7 @@ export const getTabColor = (tab, colors) => {
 const normalizeReport = (r) => ({ ...r, id: r._id ?? r.id });
 
 // Same normalization for clients, so the create-report form's clientId
-// dropdown submits a real Mongo _id instead of an array index — sending
+// dropdown submits a real Mongo _id instead of an array index, sending
 // a numeric index caused "Cast to ObjectId failed" errors on the backend
 // (see resolveClientReference in reports.js), since mock data used
 // small numeric ids (1, 2, 3…) that don't correspond to real documents.
