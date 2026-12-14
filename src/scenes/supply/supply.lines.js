@@ -27,7 +27,7 @@ export const itemLabel = (i) =>
 
 // Entry statuses as the server names them. A line of a posted entry may itself be Reversed.
 export const STATUS_LABEL = {
-  pending_approval: "Pending approval", rejected: "Rejected", withdrawn: "Withdrawn", posted: "Posted", reversed: "Reversed",
+  pending_approval: "Pending approval", rejected: "Rejected", withdrawn: "Withdrawn", expired:"Expired", posted: "Posted", reversed: "Reversed",
 };
 export const lineStatusOf = (entry, line) =>
   entry.status === "posted" && line.status === "reversed" ? "reversed" : entry.status;

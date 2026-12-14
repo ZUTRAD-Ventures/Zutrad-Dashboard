@@ -59,6 +59,7 @@ import AttachFileOutlinedIcon from "@mui/icons-material/AttachFileOutlined";
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
 
 // ── logic and pieces ──────────────────────────────────────────────────────────
+import { API_BASE } from "./supply.owed";
 import { useSupply, fileIcon } from "./supply.logic";
 import Header from "../../components/Header";
 import { useDateFormat } from "../settings/dateFormat.logic";
@@ -76,9 +77,9 @@ import {
   btnDangerOutline, StatCard, Meta, Tag, Panel, statusLook,
 } from "./supply.ui";
 
-const STATUS_TABS = [["all", "All"], ["posted", "Posted"], ["reversed", "Reversed"]];
-const SOURCE_LABEL = { general_stock: "General stock", own_allocation: "Own allocation", other_client: "Other client", machine: "Machine" };
-const EMPTY_FILTERS = { itemType: "all", source: "all", status: "all", from: "", to: "" };
+const STATUS_TABS = [["all", "All posted history"], ["posted", "Posted"], ["reversed", "Reversed"], ["unposted", "Requests (unposted)"]];
+const SOURCE_LABEL = { legacy_unknown: "Historical source unknown", general_stock: "General stock", own_allocation: "Own allocation", other_client: "Other client", machine: "Machine" };
+const EMPTY_FILTERS = { itemType: "all", source: "all", status: "posted", from: "", to: "" };
 const person = (u) => (u ? `${u.firstName ?? ""} ${u.surname ?? ""}`.trim() : "") || "-";
 
 
@@ -125,6 +126,8 @@ const SupplyPage = () => {
   const [manageAnchor, setManageAnchor] = useState(null);
   const [removeTarget, setRemoveTarget] = useState(null); // storedName of the attachment being removed
   const [removeReason, setRemoveReason] = useState("");
+  const [retained,setRetained]=useState(null);
+  const [recoveryReason,setRecoveryReason]=useState("");
   const [copied, setCopied] = useState(false);
 
   const groups = [...new Map(filteredRows.map((r) => [r.entryId, r.entry])).values()];
@@ -137,7 +140,14 @@ const SupplyPage = () => {
     catch (e) { setAttachmentError(e.message); }
     finally { setAttachmentBusy(false); }
   };
-  const openDetail = (entry) => { setAttachmentError(""); setRemoveTarget(null); setRemoveReason(""); setCopied(false); setDetail(entry); };
+  const loadRetained=async()=>{try{setAttachmentError("");setRetained(await supplyCall(`/supply/${detail._id}/retained-evidence`));}catch(e){setAttachmentError(e.message);}};
+  const recoverRetained=async(file)=>{try{
+    setAttachmentError("");
+    const response=await fetch(`${API_BASE}/supply/${detail._id}/retained-evidence/${encodeURIComponent(file.storedName)}/recover`,{method:"POST",headers:{Authorization:`Bearer ${localStorage.getItem("token")}`,"Content-Type":"application/json"},body:JSON.stringify({reason:recoveryReason.trim()})});
+    if(!response.ok)throw new Error((await response.json()).message??"Recovery failed.");
+    const u=URL.createObjectURL(await response.blob()),a=document.createElement("a");a.href=u;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);
+  }catch(e){setAttachmentError(e.message);}};
+  const openDetail = (entry) => { setRetained(null);setRecoveryReason(""); setAttachmentError(""); setRemoveTarget(null); setRemoveReason(""); setCopied(false); setDetail(entry); };
   const closeDetail = () => { setDetail(null); setRemoveTarget(null); setRemoveReason(""); };
 
   // ── small helpers ──────────────────────────────────────────────────────────
@@ -148,7 +158,8 @@ const SupplyPage = () => {
   const itemTypeLabel = (t) => (itemTypeOf(t) === "consumable" ? "Consumable" : "Part");
 
   const counts = {
-    all: rows.length,
+    all: rows.filter((r) => ["posted","reversed"].includes(r.status)).length,
+    unposted: rows.filter((r) => !["posted","reversed"].includes(r.status)).length,
     posted: rows.filter((r) => r.status === "posted").length,
     reversed: rows.filter((r) => r.status === "reversed").length,
   };
@@ -276,7 +287,7 @@ const SupplyPage = () => {
           </Tooltip>
         ) : (
           <Typography color={a11y.muted} fontSize="12.5px">
-            {row.sourceKind === "own_allocation" ? "Recipient allocation" : row.sourceKind === "general_stock" ? "General stock" : "-"}
+            {row.sourceKind === "own_allocation" ? "Recipient allocation" : row.sourceKind === "general_stock" ? "General stock" : row.sourceKind === "legacy_unknown" ? "Historical source unknown" : "-"}
           </Typography>
         ),
     },
@@ -429,7 +440,7 @@ const SupplyPage = () => {
         <StatCard
           icon={<SwapHorizOutlinedIcon />} label="Outstanding units"
           value={canTransfer ? totalOwed.toLocaleString() : "-"}
-          hint={canTransfer ? undefined : "Restricted"}
+          hint={canTransfer ? "All authorized client and machine obligations" : "Restricted"}
           accent={totalOwed > 0 && canTransfer ? colors.redAccent[400] : a11y.muted}
           colors={colors} ui={ui} muted={a11y.muted}
         />
@@ -1031,6 +1042,14 @@ const SupplyPage = () => {
                   })}
                 </Box>
               )}
+              {superAdmin&&<Box mt="16px" display="grid" gap="8px">
+                <Button variant="outlined" onClick={loadRetained}>View restricted retained evidence</Button>
+                {retained&&<><TextField label="Reason for evidence recovery or hold change" value={recoveryReason} onChange={e=>setRecoveryReason(e.target.value)} fullWidth size="small"/>
+                  {retained.length===0&&<Typography>No removed evidence.</Typography>}
+                  {retained.map(file=><Box key={file.storedName} display="flex" gap="8px" alignItems="center" flexWrap="wrap"><Typography fontSize="12px">{file.name} · Retain until {formatDate(file.retentionUntil)}{file.legalHold?" · Held":""}</Typography><Button size="small" disabled={recoveryReason.trim().length<3} onClick={()=>recoverRetained(file)}>Recover</Button></Box>)}
+                  <Stack direction="row" gap="8px"><Button disabled={recoveryReason.trim().length<3} onClick={()=>manage(()=>supplyCall(`/supply/${detail._id}/evidence-hold`,"PUT",{hold:true,reason:recoveryReason}))}>Place evidence hold</Button><Button disabled={recoveryReason.trim().length<3} onClick={()=>manage(()=>supplyCall(`/supply/${detail._id}/evidence-hold`,"PUT",{hold:false,reason:recoveryReason}))}>Release evidence hold</Button></Stack>
+                </>}
+              </Box>}
               {attachmentError && <Alert severity="error" sx={{ mt: "16px", fontSize: "13px" }}>{attachmentError}</Alert>}
             </DialogContent>
             <DialogActions sx={{ ...actionsSx, justifyContent: "space-between" }}>

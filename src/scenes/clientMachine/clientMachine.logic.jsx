@@ -8,7 +8,23 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 // ════════════════════════════════════════════════════════════════════════════
 // CONSTANTS
 // ════════════════════════════════════════════════════════════════════════════
-export const MACHINE_TYPES = ["Macsa ID", "Savema", "Sojet", "BestCode"];
+// Live list of machine types. It starts with the four types this screen always offered and is
+// replaced by the Store's machine master data (GET /store/machine-categories, FSR-STO-028) as soon
+// as that loads, so a machine of ANY active category can be registered. Without that, parts for
+// Hitachi, EIDOS and Markem-Imaje could never be assigned to a machine (FSR-STO-063 / 076).
+// The array keeps its identity, so components that import it see the update on their next render.
+const FALLBACK_MACHINE_TYPES = ["Macsa ID", "Savema", "Sojet", "BestCode"];
+export const MACHINE_TYPES = [...FALLBACK_MACHINE_TYPES];
+const loadMachineTypes = async () => {
+  try {
+    const res = await fetch(`${API_BASE}/store/machine-categories`, { headers: { Authorization: `Bearer ${getToken()}` } });
+    if (!res.ok) return false;
+    const names = (await res.json()).filter((c) => c.isActive).map((c) => c.name);
+    if (!names.length) return false;
+    MACHINE_TYPES.splice(0, MACHINE_TYPES.length, ...names);
+    return true;
+  } catch { return false; } // keep the fallback list
+};
 
 // Rows per request when bulk-importing, so a 5,000-row file doesn't become one
 // giant request body (the backend accepts at most 500 per request).
@@ -103,6 +119,8 @@ export const useClientMachinesLogic = () => {
   //    state exists purely to force a re-render when the stored user
   //    changes, so those calls recompute with the latest data.
   const [, setCurrentUser] = useState(() => getCurrentUser());
+  const [, setTypesVersion] = useState(0);
+  useEffect(() => { loadMachineTypes().then((changed) => { if (changed) setTypesVersion((v) => v + 1); }); }, []);
 
   useEffect(() => {
     const onStorage = () => setCurrentUser(getCurrentUser());

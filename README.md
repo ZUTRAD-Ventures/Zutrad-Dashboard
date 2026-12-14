@@ -1,67 +1,11 @@
-# React Admin Dashboard
+# Merged frontend — Checkpoint 006
+The original frontend root (package/lockfile/build config/public assets) was not provided. Prefer copying this merged `src/` into the original frontend host after backing it up. A provisional CRA root is included to provide a starting point for local validation; its package versions are inferred, not original or verified. No dependency installation or build was executed. Restore original public assets (especially the login/signup banner), resolve compatibility, generate a lockfile, and verify the browser build before release.
 
-A polished, production-ready admin dashboard template built with React and Material UI. Ideal for internal tools, analytics, and management portals.
+For a disposable test environment set `REACT_APP_API_BASE` to the isolated backend, then run `npm install` and `npm run build` (or `npm start`). Never enable preview/mock flags during acceptance. The backend is an unverified source integration candidate; no production deployment.
 
-Demo & Resources
-- Video walkthrough: https://www.youtube.com/watch?v=wYpCWwD1oz0
-- Community / Support: https://discord.gg/2FfPeEk2mX
-
-Key Features
-- React (Create React App) starter with modern patterns
-- Material UI components and theming (light + dark)
-- Responsive layout with sidebar, topbar and charts
-- Data grids, charts, and reusable components (Bar, Line, Pie, StatBox)
-- Authentication pages (login, signup)
-
-Quick Start
-Prerequisites
-- Node.js 14+ and npm or Yarn
-
-Install and run locally
-```bash
-# install
-npm install
-
-# start dev server
-npm start
+Source-only tests (Node 22 and TypeScript globally installed):
 ```
-
-### Schedule screen preview (no backend)
-
-The workspace's `.env.local` enables the Schedule screen's in-memory preview. Run `npm start` and open [http://localhost:3000/schedule](http://localhost:3000/schedule); in development, the preview supplies a local superadmin session and sample schedules without signing in or contacting the backend. Changes exist only in memory and reset on refresh. This preview is disabled in production builds.
-
-Build for production
-```bash
-npm run build
+NODE_PATH=$(npm root -g) node tests/check-local-imports.cjs
+NODE_PATH=$(npm root -g) node --test tests/phase1.test.cjs
 ```
-
-Project Structure (top-level)
-- `public/` - static assets and HTML template
-- `src/` - application source
-	- `authentication/` - login and signup pages
-	- `components/` - reusable UI components
-	- `scenes/` - page views (dashboard, reports, supply, maintenance, etc.)
-	- `utils/` - helpers and utilities
-
-Available npm Scripts
-- `npm start` - development server
-- `npm run build` - production build
-- `npm test` - run tests (if configured)
-
-Branding & Assets
-- The app title and icons are configured in `public/index.html` and `public/manifest.json`.
-
-Tips for Development
-- Keep imports case-consistent to avoid issues on case-sensitive hosts.
-- Use the provided `eventbus` utilities to broadcast cross-page updates (notifications, supply, store, etc.).
-
-Contributing
-- Suggestions, bug reports, and pull requests are welcome. Please open issues with reproduction steps and environment details.
-
-License
-- See `LICENSE` (if present) for license details.
-
-Contact
-- For questions and discussion join the Discord linked above.
-
-Enjoy building with the Zutrad-themed React Admin Dashboard!
+See ../../_development/RELEASE_STATUS.md and TESTING_REPORT.md. STORE_BRANCH_README.md is historical.

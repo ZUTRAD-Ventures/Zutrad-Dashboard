@@ -1,6 +1,6 @@
 import { Dialog, DialogActions, Button, useTheme, Box, Typography, Slide } from "@mui/material";
 import { forwardRef } from "react";
-import { tokens } from "../theme";
+import { tokens } from "../../theme";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 
 // Generic confirm dialog. Controlled entirely by props — pass it whatever

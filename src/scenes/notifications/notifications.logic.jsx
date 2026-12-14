@@ -207,27 +207,8 @@ const buildSupplyNotifications = (notifications, supplies = [], dateFormat) => {
   });
 };
 
-const buildLowStockNotification = (notifications, storeItems = [], stored = []) => {
-  const reported=new Set(stored.filter(n=>n.event==="store_low_stock").map(n=>String(n.allocationId)));
-  const lowStockItems = storeItems.filter((item) => item.quantity <= (item.lowStockThreshold??2) && !reported.has(String(item._id??item.id)));
-  if (lowStockItems.length > 0) {
-    const itemList = lowStockItems.slice(0, 3).map((i) => `${i.machinePart}`).join(", ");
-    const more = lowStockItems.length > 3 ? ` and ${lowStockItems.length - 3} more` : "";
-    // One alert per day rather than per-item — stable within a day so
-    // dismissing/reading it sticks, but naturally resurfaces the next day
-    // if stock is still low.
-    const todayKey = new Date().toISOString().slice(0, 10);
-    notifications.push({
-      id: `alert-lowstock-${todayKey}`,
-      type: "alert",
-      title: "Low Stock Alert",
-      message: `${lowStockItems.length} item(s) at critical stock level: ${itemList}${more}`,
-      time: "today",
-      read: false,
-      createdAt: new Date().toISOString(),
-    });
-  }
-};
+// Low-stock events are emitted by the server once per crossing or posting.
+// Do not synthesize daily alerts: Store settings and deduplication are server-owned.
 
 // Schedule notifications are stored on the server (one row per person per event),
 // so they come straight from GET /schedules/notifications. `link` opens the task;
@@ -242,7 +223,7 @@ const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
   rows.forEach((n) => {
     notifications.push({
       id: `${SCHEDULE_ID_PREFIX}${n._id}`,
-      type: n.event === "store_low_stock" ? "alert" : n.type === "supply" || n.event === "machine_part_borrowed" ? "supply" : "schedule",
+      type: n.event === "store_low_stock" || n.type === "store" ? "alert" : n.type === "supply" || n.event === "machine_part_borrowed" ? "supply" : "schedule",
       event: n.event,
       title: n.title,
       message: n.message,
@@ -269,13 +250,12 @@ const buildSignupNotifications = (notifications, signups = [], dateFormat) => {
   });
 };
 
-export const generateNotifications = ({ reports = [], maintenances = [], supplies = [], storeItems = [], signups = [], scheduleNotifs = [] } = {}, dateFormat = "DD/MM/YYYY") => {
+export const generateNotifications = ({ reports = [], maintenances = [], supplies = [], signups = [], scheduleNotifs = [] } = {}, dateFormat = "DD/MM/YYYY") => {
   const notifications = [];
 
   buildReportNotifications(notifications, reports, dateFormat);
   buildMaintenanceNotifications(notifications, maintenances, dateFormat);
   buildSupplyNotifications(notifications, supplies, dateFormat);
-  buildLowStockNotification(notifications, storeItems, scheduleNotifs);
   buildSignupNotifications(notifications, signups, dateFormat);
   buildScheduleNotifications(notifications, scheduleNotifs, dateFormat);
 
@@ -307,26 +287,24 @@ export const buildTypeConfig = (iconMap) => ({
    ========================================================================= */
 
 const fetchNotificationSources = async () => {
-  const [reportsRes, maintenanceRes, supplyRes, storeRes, signupsRes, scheduleRes] = await Promise.all([
+  const [reportsRes, maintenanceRes, supplyRes, signupsRes, scheduleRes] = await Promise.all([
     fetch(`${API_BASE}/reports`, { headers: authHeaders() }),
     fetch(`${API_BASE}/maintenance`, { headers: authHeaders() }),
     fetch(`${API_BASE}/supply`, { headers: authHeaders() }),
-    fetch(`${API_BASE}/store`, { headers: authHeaders() }),
     fetch(`${API_BASE}/auth/pending`, { headers: authHeaders() }),
     fetch(`${API_BASE}/schedules/notifications`, { headers: authHeaders() }),
   ]);
 
-  const [reports, maintenances, supplies, storeItems, signups, scheduleNotifs] = await Promise.all([
+  const [reports, maintenances, supplies, signups, scheduleNotifs] = await Promise.all([
     reportsRes.ok ? reportsRes.json() : [],
     maintenanceRes.ok ? maintenanceRes.json() : [],
     supplyRes.ok ? supplyRes.json() : [],
-    storeRes.ok ? storeRes.json() : [],
     signupsRes.ok ? signupsRes.json() : [],
     scheduleRes.ok ? scheduleRes.json() : { items: [] },
   ]);
 
   // The schedule inbox answers { items, unreadCount }.
-  return { reports, maintenances, supplies, storeItems, signups, scheduleNotifs: scheduleNotifs.items ?? scheduleNotifs };
+  return { reports, maintenances, supplies, signups, scheduleNotifs: scheduleNotifs.items ?? scheduleNotifs };
 };
 
 // Fetches everything, builds the feed, applies this user's notification
