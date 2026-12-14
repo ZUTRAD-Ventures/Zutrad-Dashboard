@@ -1,10 +1,8 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
+import { displayId } from "../../utils/displayId";
 import { hasPermission, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { formatDate } from "../../utils/dateFormat";
 import { notifyStoreChanged } from "../../utils/eventbus";
-import { fetchOwedList, repayOwed, owedByPart, partKey, canRecordTransfers } from "../supply/supply.owed";
-import { API_BASE, api, downloadFile, fetchCategories, fetchSettings, qs } from "./storeApi";
-import { emptyLine, MAX_LINES } from "./ConsumableLines";
 import { parseStoreFile, downloadStoreTemplate } from "./store.excel";
 import { fetchOwedList, owedByPart, partKey, canRecordTransfers } from "../supply/supply.owed";
 
@@ -15,69 +13,224 @@ const authHeaders = () => ({
   Authorization: `Bearer ${localStorage.getItem("token")}`,
 });
 
+// Parses a Response as JSON; a crash page / proxy error (HTML) becomes a plain
+// { message } instead of throwing "unexpected character at line 1 column 1".
 const safeJson = async (res) => {
   const body = await res.text();
-  try { return JSON.parse(body); } catch {
+  try {
+    return JSON.parse(body);
+  } catch {
     console.error("[store] Non-JSON response from server:", body.slice(0, 300));
     return { message: "Server returned an unexpected response. Check the backend console." };
   }
 };
 
-/*
- * Store data model: StoreItem is the stable catalog identity; owner-specific
- * balances live in StockAllocation. Every quantity change is a StockMovement.
- * The list, search, paging and summary cards are computed by the server
- * (GET /store/list) so they always cover every matching record, not only the
- * rows on screen (FSR-STO-012/013/014). Machine types come from the server too
- * (FSR-STO-028); nothing about them is hard-coded here any more.
- * See docs/FSR-STO-update-traceability.md for the requirement-to-implementation map.
- */
+/* =========================================================================
+   BACKEND GUIDE — SHOWING & SETTLING "OWED TO CLIENTS" ON THE STORE PAGE
+   =========================================================================
+   Background: when stock held for Client A is supplied to Client B, A is
+   recorded as OWED that quantity (see the big guide at the top of
+   scenes/supply/supply.logic.jsx — the supplyLedger collection and the
+   /supply/owed routes). The Store page now shows that per part and lets an
+   administrator mark it as replaced when new stock arrives.
 
-export const PAGE_SIZES = [10, 25, 50, 100];
-export const ALL_TAB = "all";
-const emptyForm = (machine = "") => ({
-  itemType: "", stockCode: "", partNumber: "", machinePart: "", machine,
-  classification: "", // FSR-STO-057: the user must choose; there is no default
-  quantity: "", clientId: "", assignMachineId: "", assignQuantity: "1",
-});
+   WHAT THE STORE PAGE CALLS (all already described in the supply guide):
+     GET  /supply/owed          → [{ client, partNumber, goodsSupplied, owed, lastTakenAt }]
+     POST /supply/owed/repay    → { clientId, partNumber, quantity, note }
+
+   WHAT YOU NEED TO DO ON THE BACKEND FOR THE STORE:
+
+   1. PERMISSIONS on GET /supply/owed:
+      allow users with the "store" permission as well as "supply" — the Store
+      page loads it for everyone who can open Store. It is READ-ONLY info.
+      (If the call fails — e.g. a user has neither permission — the Store page
+      still works; it just shows no owed column data.)
+
+   2. PART NUMBER MATCHING:
+      the Store page links a store item to owed stock by part number, compared
+      case-insensitively after trimming ("pr-1001 " == "PR-1001"). Normalise
+      partNumber the same way (trim + uppercase) when you SAVE store items and
+      ledger rows — or add a stored  partKey  field to both and match on that.
+      Otherwise "PR-1001" in Store and "pr-1001" in Supply won't line up.
+
+   3. SETTLING (POST /supply/owed/repay) — rules to enforce server-side:
+      - administrator / superadmin only (same rule as taking stock from another
+        client; see TRANSFER_REQUIRES_ADMIN in supply.owed.jsx),
+      - quantity > 0 and <= what is currently owed to THAT client for THAT
+        part, recalculated inside the transaction (two people settling at once
+        must not overpay),
+      - insert a ledger row { qtyChange: +quantity, type: "settled", note,
+        createdBy: req.user._id }. Never edit older ledger rows.
+
+   4. DO NOT auto-settle inside  PATCH /store/:id/quantity.
+      The page asks the admin "is this stock replacing what we owe?" because a
+      restock is not always a replacement (it may be a normal reorder for
+      other clients). Keep PATCH /store/:id/quantity exactly as it is — it
+      only changes the physical quantity. The page then calls
+      POST /supply/owed/repay if the admin confirms.
+      (If you ever want it automatic, do it in the same transaction as the
+      quantity change and only when the request includes
+      { replacesClientId } so it's still an explicit choice.)
+
+   5. PHYSICAL STOCK STAYS >= 0:
+      keep the existing clamp (quantity can't go below 0). "Owed" is a claim on
+      FUTURE stock tracked only in the ledger. The page shows
+      "free = on hand − owed" so staff can see how much of the shelf stock is
+      already promised; the server doesn't need to store that number.
+
+   6. OPTIONAL (performance): instead of a second request, GET /store could
+      return  owed: <total owed for that partNumber>  on each item (a $lookup /
+      join on the aggregated ledger). The page matches client-side today, so
+      this is not required.
+
+   7. NOT DONE (decide if you want it): supplying goods on the Supply page does
+      not reduce the Store quantity today. If it should, decrement the store
+      item in the same transaction as POST /supply.
+   ========================================================================= */
+
+/* =========================================================================
+   BACKEND GUIDE — BULK IMPORT FROM EXCEL  (POST /store/bulk)
+   =========================================================================
+   The Excel / CSV import lives on the STORE page now (it used to be on the
+   Supply page). The browser parses + validates the file, then sends the valid
+   rows in chunks of IMPORT_CHUNK (500). Only the server side is missing:
+
+   1. NEW ROUTE:  POST /store/bulk
+      - JSON body, "Authorization: Bearer <token>" header. No multer.
+      - Same auth + permission as POST /store (the "store" permission;
+        superadmin always passes).
+      - Declare it BEFORE router.patch("/store/:id/quantity") /
+        router.delete("/store/:id") so "bulk" is not treated as an :id.
+      - If you use express.json() raise the limit, e.g. { limit: "1mb" }.
+
+   2. REQUEST BODY:
+        { items: [ { serialNumber, partNumber, machinePart, machine, quantity } ] }
+      Same field names as POST /store. machine is one of MACHINE_TYPES.
+
+   3. SERVER-SIDE VALIDATION (never trust the browser):
+      - items: non-empty array, max 500 (else 400).
+      - per item: serialNumber / partNumber / machinePart non-empty strings
+        (trim, cap length); machine in the allowed list; quantity finite and >= 0.
+      - Any invalid item rejects the whole chunk with 400 and a message naming
+        the entry, e.g. { message: "Entry 12: quantity must be 0 or more." }.
+      - Normalise partNumber the same way as POST /store (trim + uppercase) so
+        it lines up with the owed ledger (see guide above, step 2).
+
+   4. SAVE IN ONE OPERATION:  Store.insertMany(rows)  (or one multi-row INSERT
+      in a transaction). Respond 201 { created: [ <item>, ... ] } where every
+      item has the SAME shape POST /store returns (incl. _id, updatedAt) — the
+      page prepends them to the table without refetching.
+
+   5. DUPLICATES: the page flags rows whose serialNumber + partNumber + machine
+      already exist and skips them by default. The server may enforce it too
+      (unique index → 409 with a clear message) but doesn't have to.
+
+   6. DO NOT auto-settle owed stock here. After an import the page reloads the
+      owed list; an administrator settles from the Owed chip as usual.
+
+   7. TEST:
+        curl -X POST http://localhost:5000/store/bulk \
+          -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+          -d '{"items":[{"serialNumber":"SN-1","partNumber":"PR-1","machinePart":"Ribbon","machine":"Macsa ID","quantity":5}]}'
+   ========================================================================= */
+
+// Rows per request when bulk-importing, so a 5,000-row file doesn't become one
+// giant request body.
+const IMPORT_CHUNK = 500;
+
+/* =========================================================================
+   CONSTANTS
+   ========================================================================= */
+
+export const MACHINE_TYPES = ["Macsa ID", "Savema", "Sojet", "BestCode"];
+export const ALL_TAB_INDEX = MACHINE_TYPES.length; // "All" tab sits after the machine tabs
+export const LOW_STOCK_THRESHOLD = 2;
+
+/* =========================================================================
+   CSV EXPORT HELPERS
+   ========================================================================= */
+
+const escapeCsvCell = (val) => {
+  const s = String(val ?? "");
+  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+};
+
+const downloadCsv = (rows, filename) => {
+  const headers = [
+    "ID",
+    "Serial Number",
+    "Part Number",
+    "Description",
+    "Machine",
+    "Client",
+    "Quantity",
+    "Last Updated",
+  ];
+  const lines = [
+    headers.join(","),
+    ...rows.map((r) =>
+      [
+        displayId(r),
+        r.serialNumber,
+        r.partNumber,
+        r.machinePart,
+        r.machine,
+        r.client?.companyName ?? "",
+        r.quantity,
+        formatDate(r.updatedAt),
+      ]
+        .map(escapeCsvCell)
+        .join(",")
+    ),
+  ];
+  const csvContent = lines.join("\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
+/* =========================================================================
+   MAIN HOOK — all state, derived data, and event handlers for the page.
+   The UI file just calls this and renders whatever it returns.
+   ========================================================================= */
 
 export const useStorePage = () => {
-  // ---- permission flags (the server is the authority; these only shape the UI) --
+  // ---- permission flags ------------------------------------------------------
+  // canAddPart / canAdjustQuantity: requires "store" permission (or superadmin)
+  // canDelete: superadmin only
+  // canExport: administrator or superadmin only
   const canAddPart = hasPermission("store");
-  const canImport = hasPermission("store:import");          // FSR-STO-020: explicit grant (Super Admin implicit)
-  const canEditMetadata = hasPermission("store");
+  // Excel import: superadmin only
+  const canImport = isSuperAdmin();
+  const canAdjustQuantity = hasPermission("store");
   const canDelete = isSuperAdmin();
-  const canExport = isAdminOrSuper() || hasPermission("store:export"); // FSR-STO-017
-  const canAssign = hasPermission("store");                 // FSR-STO-067
-  const isSuper = isSuperAdmin();
+  const canExport = isAdminOrSuper();
 
-  // ---- server data ------------------------------------------------------------
-  const [categories, setCategories] = useState([]);            // machine master data
-  const [settings, setSettings] = useState({ partLowStockThreshold: 2, consumableLowStockThreshold: 10 });
-  const [items, setItems] = useState([]);                      // every row, for the stock-operations panel
-  const [list, setList] = useState({ rows: [], total: 0, page: 1, pageSize: 25, rangeStart: 0, rangeEnd: 0, summary: null });
+  // ---- raw state ----------------------------------------------------------
+  const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
-  // ---- query state (tab + search + filters + paging) --------------------------
-  const [activeTab, setActiveTab] = useState(ALL_TAB);         // category name, or "all"
+  const [activeTab, setActiveTab] = useState(0);
+  const [formOpen, setFormOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [itemTypeFilter, setItemTypeFilter] = useState("");
-  const [classificationFilter, setClassificationFilter] = useState("");
+  const [successMsg, setSuccessMsg] = useState("");
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [owedOnly, setOwedOnly] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
-  const [paging, setPaging] = useState({ page: 1, pageSize: 25 });
-  const [sort, setSort] = useState({ field: "createdAt", dir: "desc" });
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [serialPreview, setSerialPreview] = useState({ value: "", loading: false, error: "" });
-  const [successMsg, setSuccessMsg] = useState("");
+  // owed: [{ client, partNumber, goodsSupplied, owed, lastTakenAt }] from GET /supply/owed
   const [owed, setOwed] = useState([]);
+  // Real clients for the "Client" dropdown and for checking the import file.
   const [clients, setClients] = useState([]);
-  const [settleDialog, setSettleDialog] = useState({ open: false, partNumber: "", description: "", restocked: null, options: [], error: "" });
-  const [settling, setSettling] = useState(false);
   // settleDialog.options: [{ clientId, companyName, owed, quantity (string) }]
   const [settleDialog, setSettleDialog] = useState({
     open: false, partNumber: "", description: "", restocked: null, options: [], error: "",
@@ -85,17 +238,8 @@ export const useStorePage = () => {
   const [settling] = useState(false);
   const canSettle = canRecordTransfers();
   const [submitting, setSubmitting] = useState(false);
-  const [savingMetadata, setSavingMetadata] = useState(false);
-  const EMPTY_META = { open: false, itemId: "", itemType: "Part", stockCode: "", description: "", partNumber: "", classification: "", pendingReview: false };
-  const [metadataDialog, setMetadataDialog] = useState(EMPTY_META);
   const [confirmDialog, setConfirmDialog] = useState({ open: false, title: "", message: "" });
   const confirmDialogAction = useRef(null);
-  const [form, setForm] = useState(emptyForm());
-  const [consumableLines, setConsumableLines] = useState([]);
-  const [importOpen, setImportOpen] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
-  const [detailsId, setDetailsId] = useState("");
-  const flash = (msg, ms = 3500) => { setSuccessMsg(msg); setTimeout(() => setSuccessMsg(""), ms); };
 
   const [form, setForm] = useState({
     itemType: "part",
@@ -114,128 +258,89 @@ export const useStorePage = () => {
   const [errorDialog, setErrorDialog] = useState({ open: false, title: "", message: "" });
   const closeErrorDialog = () => setErrorDialog({ open: false, title: "", message: "" });
   const showErrorDialog = (title, message) => setErrorDialog({ open: true, title, message });
-  const setFormErrorOrAlert = (msg) => alert(msg);
 
-  const activeCategories = useMemo(() => categories.filter((c) => c.isActive), [categories]);
-  const isAllTab = activeTab === ALL_TAB;
-  const currentMachineType = isAllTab ? null : activeTab;
-
-  // ---- loaders ------------------------------------------------------------------
-  const loadCategories = useCallback(async () => {
-    try { const c = await fetchCategories(); setCategories(c); return c; } catch (e) { console.warn("[store] machine types:", e.message); return []; }
-  }, []);
-  const loadSettings = useCallback(async () => { try { setSettings(await fetchSettings()); } catch (e) { console.warn("[store] settings:", e.message); } }, []);
-  const fetchAllItems = useCallback(async () => {
-    try { const res = await fetch(`${API_BASE}/store`, { headers: authHeaders() }); if (res.ok) setItems(await res.json()); } catch { /* the grid still works */ }
-  }, []);
-
-  const queryParams = useMemo(() => ({
-    tab: activeTab === ALL_TAB ? "" : activeTab, q: debouncedSearch, itemType: itemTypeFilter, classification: classificationFilter,
-    lowStock: lowStockOnly, owedOnly, status: showArchived ? "archived" : "", sort: sort.field, dir: sort.dir,
-  }), [activeTab, debouncedSearch, itemTypeFilter, classificationFilter, lowStockOnly, owedOnly, showArchived, sort]);
-
-  const fetchRows = useCallback(async () => {
-    setLoading(true); setLoadError("");
-    try {
-      const data = await api(`/store/list${qs({ ...queryParams, page: paging.page, pageSize: paging.pageSize })}`);
-      setList(data);
-      if (data.page !== paging.page) setPaging((p) => ({ ...p, page: data.page })); // the server clamps an out-of-range page
-    } catch (err) { setLoadError(err.message); } finally { setLoading(false); }
-  }, [queryParams, paging.page, paging.pageSize]);
-
-  const reloadItems = useCallback(async () => { await Promise.all([fetchRows(), fetchAllItems()]); }, [fetchRows, fetchAllItems]);
-
-  const fetchOwed = async () => {
-    try { setOwed(await fetchOwedList()); } catch (err) { console.warn("[store] could not load owed stock:", err.message); setOwed([]); }
+  // Opens the Add Part form — guard runs against live permission state.
+  const openFormIfAuthorised = () => {
+    if (!canAddPart) {
+      showErrorDialog(
+        "Access Denied",
+        "You don't have permission to add parts. Ask an administrator to grant you store access."
+      );
+      return;
+    }
+    setFormOpen(true);
   };
+
+  // ---- fetch inventory on mount ---------------------------------------------
+  const fetchItems = async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const res = await fetch(`${API_BASE}/store`, { headers: authHeaders() });
+      if (!res.ok) throw new Error("Failed to load inventory.");
+      const data = await res.json();
+      setItems(data);
+    } catch (err) {
+      setLoadError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Owed stock is extra info — if it can't be loaded (endpoint not built yet,
+  // or the user lacks permission) the Store keeps working without it.
+  const fetchOwed = async () => {
+    try {
+      setOwed(await fetchOwedList());
+    } catch (err) {
+      console.warn("[store] could not load owed stock:", err.message);
+      setOwed([]);
+    }
+  };
+
   const fetchClients = async () => {
     try {
       const res = await fetch(`${API_BASE}/clients`, { headers: authHeaders() });
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.message || "Failed to load clients.");
-      setClients((Array.isArray(data) ? data : []).filter((c) => c.isActive !== false).map((c) => ({ ...c, id: c._id ?? c.id })));
-    } catch (err) { console.warn("[store] could not load clients:", err.message); }
+      setClients((Array.isArray(data) ? data : []).map((c) => ({ ...c, id: c._id ?? c.id })));
+    } catch (err) {
+      // The Store still works without it; the Client dropdown is just empty.
+      console.warn("[store] could not load clients:", err.message);
+    }
   };
 
-  useEffect(() => { loadCategories(); loadSettings(); fetchAllItems(); fetchOwed(); fetchClients(); /* eslint-disable-next-line */ }, []);
-  useEffect(() => { const t = setTimeout(() => setDebouncedSearch(search.trim()), 250); return () => clearTimeout(t); }, [search]);
-  useEffect(() => { setPaging((p) => (p.page === 1 ? p : { ...p, page: 1 })); }, [queryParams]); // any filter change starts at page 1
-  useEffect(() => { fetchRows(); }, [fetchRows]);
-  useEffect(() => { // new machine type for the form follows the selected tab
-    if (!isAllTab) setForm((f) => ({ ...f, machine: activeTab }));
-    else if (!form.machine && activeCategories[0]) setForm((f) => ({ ...f, machine: activeCategories[0].name }));
-    // eslint-disable-next-line
-  }, [activeTab, activeCategories]);
-
-  // FSR-STO-041/042/043: preview only; the server issues the serial on save. Provisional.
   useEffect(() => {
-    if (!formOpen || !form.machine) return;
-    let cancelled = false;
-    setSerialPreview((prev) => ({ ...prev, loading: true, error: "" }));
-    api(`/store/next-serial?machine=${encodeURIComponent(form.machine)}`)
-      .then((data) => { if (!cancelled) setSerialPreview({ value: data.serial || "", loading: false, error: "" }); })
-      .catch((err) => { if (!cancelled) setSerialPreview({ value: "", loading: false, error: err.message }); });
-    return () => { cancelled = true; };
-  }, [formOpen, form.machine]);
+    fetchItems();
+    fetchOwed();
+    fetchClients();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const openFormIfAuthorised = () => {
-    if (!canAddPart) { showErrorDialog("Access Denied", "You don't have permission to register stock items. Ask an administrator to grant you Store access."); return; }
-    setFormOpen(true);
+  // ---- tab state -----------------------------------------------------------
+  const isAllTab = activeTab === ALL_TAB_INDEX;
+  const currentMachineType = isAllTab ? null : MACHINE_TYPES[activeTab];
+
+  const handleTabChange = (_, newTab) => {
+    setActiveTab(newTab);
+    if (newTab !== ALL_TAB_INDEX) {
+      setForm((prev) => ({ ...prev, machine: MACHINE_TYPES[newTab] }));
+    }
+    setSearch("");
   };
 
-  const handleTabChange = (_, value) => { setActiveTab(value); setSearch(""); };
-
-  // ---- add form ------------------------------------------------------------------
-  const handleFormChange = (e) => {
-    const { name, value } = e.target;
-    setForm((prev) => ({
-      ...prev, [name]: value,
-      ...(name === "itemType" && value === "Consumable" ? { partNumber: "", classification: "", assignMachineId: "" } : {}), // FSR-STO-060 / 066
-      ...(name === "itemType" && value !== "Part" ? {} : {}),
-      ...(name === "clientId" || name === "machine" ? { assignMachineId: "" } : {}),
-    }));
-    if (name === "itemType" && value !== "Part") setConsumableLines([]);
-  };
-
-  // Machines this part may be assigned to: the owner's, of the same type, not "not in use" (the server re-checks).
-  const owner = clients.find((c) => String(c.id) === String(form.clientId));
-  const assignableMachines = useMemo(() => (owner?.machines ?? []).filter((m) =>
-    String(m.machine ?? "").toLowerCase() === String(form.machine ?? "").toLowerCase() &&
-    !["not in use", "inactive", "decommissioned", "retired"].includes(String(m.usageStatus ?? "").toLowerCase())), [owner, form.machine]);
+  // ---- add-part form handlers -----------------------------------------------
+  const handleFormChange = (e) =>
+    setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
 
   const handleAdd = async () => {
-    if (!canAddPart) { showErrorDialog("Access Denied", "You don't have permission to register stock items. Ask an administrator to grant you Store access."); return; }
-    const { itemType, stockCode, partNumber, machinePart, machine, classification, quantity } = form;
-    if (!itemType || !stockCode.trim() || !machinePart.trim() || !machine || quantity === "") { setFormErrorOrAlert("Item type, stock code, description, machine type and opening quantity are required."); return; }
-    if (stockCode.trim().length < 3 || stockCode.trim().length > 100) { setFormErrorOrAlert("Stock code must be 3 to 100 characters."); return; }
-    if (machinePart.trim().length < 3 || machinePart.trim().length > 500) { setFormErrorOrAlert("Description must be 3 to 500 characters."); return; }
-    if (itemType === "Part" && !["Main", "Spare"].includes(classification)) { setFormErrorOrAlert("Choose Main or Spare."); return; }
-    if (!/^\d+$/.test(String(quantity).trim())) { setFormErrorOrAlert("Opening quantity must be a whole number of 0 or more."); return; }
-    if (itemType === "Consumable" && partNumber.trim()) { setFormErrorOrAlert("Consumables cannot have a manufacturer part number."); return; }
-    for (const [i, l] of consumableLines.entries()) {
-      if (l.stockCode.trim().length < 3 || l.description.trim().length < 3 || !/^\d+$/.test(String(l.quantity).trim())) { setFormErrorOrAlert(`Consumable line ${i + 1}: stock code and description need at least 3 characters and quantity must be a whole number.`); return; }
+    if (!canAddPart) {
+      showErrorDialog(
+        "Access Denied",
+        "You don't have permission to add parts. Ask an administrator to grant you store access."
+      );
+      return;
     }
-    setSubmitting(true);
-    try {
-      const data = await api("/store", { method: "POST", body: {
-        itemType, stockCode: stockCode.trim(),
-        ...(itemType === "Part" && partNumber.trim() ? { manufacturerPartNumber: partNumber.trim() } : {}),
-        description: machinePart.trim(), machine,
-        ...(itemType === "Part" ? { classification } : {}),
-        openingQuantity: Number(quantity), ownerId: form.clientId || undefined,
-        ...(itemType === "Part" && form.assignMachineId ? { assignment: { machineId: form.assignMachineId, quantity: Number(form.assignQuantity || 1) } } : {}),
-        ...(itemType === "Part" && consumableLines.length ? { consumables: consumableLines.map((l) => ({ stockCode: l.stockCode.trim(), description: l.description.trim(), quantity: Number(l.quantity) })) } : {}),
-      } });
-      notifyStoreChanged();
-      await reloadItems();
-      if (Number(quantity) > 0) offerSettle(data.serialNumber, data.machinePart, Number(quantity));
-      setForm(emptyForm(machine)); setConsumableLines([]); setFormOpen(false);
-      // FSR-STO-043: show the serial that was actually issued, and say so if another record took the previewed one.
-      const previewed = serialPreview.value;
-      const issued = data.serialNumber;
-      const drift = previewed && issued && previewed !== issued ? ` The previewed serial ${previewed} had already been issued to someone else.` : "";
-      flash(`${data.consumables?.length ? `Part and ${data.consumables.length} consumable line(s) registered.` : "Stock item added to inventory."} Serial issued: ${issued}.${drift}`, 8000);
-    } catch (err) { setFormErrorOrAlert(err.message); } finally { setSubmitting(false); }
 
     const { itemType, serialNumber, partNumber, machinePart, machine, quantity } = form;
     const needsPartNumber = itemType !== "consumable";
@@ -289,31 +394,32 @@ export const useStorePage = () => {
     }
   };
 
-  const addLine = () => setConsumableLines((l) => (l.length < MAX_LINES ? [...l, emptyLine()] : l));
+  // small helper so validation/server errors still surface even though the
+  // form has no dedicated inline error UI in this page (kept as alert() to
+  // match original behavior; swap for setFormError state if you add one)
+  const setFormErrorOrAlert = (msg) => alert(msg);
 
-  // ---- metadata editing ----------------------------------------------------------
-  const openMetadataEditor = (row) => {
-    if (!canEditMetadata) { showErrorDialog("Access Denied", "You do not have permission to edit stock item metadata."); return; }
-    setMetadataDialog({ open: true, itemId: row.itemId ?? row._id, itemType: row.itemType || "Part", stockCode: row.stockCode || "",
-      description: row.machinePart || row.description || "", partNumber: row.partNumber || row.manufacturerPartNumber || "",
-      classification: row.classification || "", pendingReview: row.classificationStatus === "pending_review" });
-  };
-  const changeMetadata = (field, value) => setMetadataDialog((c) => ({ ...c, [field]: value }));
-  const closeMetadataEditor = () => { if (!savingMetadata) setMetadataDialog(EMPTY_META); };
-  const saveMetadata = async () => {
-    if (!canEditMetadata || !metadataDialog.itemId) return;
-    const m = metadataDialog;
-    if (m.stockCode.trim().length < 3 || m.description.trim().length < 3) { alert("Stock code and description must be at least 3 characters."); return; }
-    if (m.itemType === "Part" && !m.pendingReview && !["Main", "Spare"].includes(m.classification)) { alert("Choose Main or Spare."); return; }
-    setSavingMetadata(true);
+  // ---- quantity adjustment ---------------------------------------------------
+  const adjustQuantity = async (id, delta) => {
+    if (!canAdjustQuantity) {
+      showErrorDialog(
+        "Access Denied",
+        "You don't have permission to adjust quantity. Ask an administrator to grant you store access."
+      );
+      return;
+    }
+
+    // optimistic update so the UI feels instant; rolled back on failure
+    const prevItems = items;
+    setItems((prev) =>
+      prev.map((item) =>
+        item._id === id
+          ? { ...item, quantity: Math.max(0, item.quantity + delta) }
+          : item
+      )
+    );
+
     try {
-      await api(`/store/${m.itemId}`, { method: "PATCH", body: {
-        stockCode: m.stockCode.trim(), description: m.description.trim(),
-        ...(m.itemType === "Part" ? { manufacturerPartNumber: m.partNumber.trim(), ...(m.pendingReview ? {} : { classification: m.classification }) } : {}),
-      } });
-      await reloadItems(); notifyStoreChanged(); setMetadataDialog(EMPTY_META);
-      flash("Stock item details updated. The change was added to item history.");
-    } catch (err) { alert(err.message); } finally { setSavingMetadata(false); }
       const res = await fetch(`${API_BASE}/store/${id}/quantity`, {
         method: "PATCH",
         headers: authHeaders(),
@@ -331,17 +437,50 @@ export const useStorePage = () => {
     }
   };
 
-  // ---- delete --------------------------------------------------------------------
+  // ---- delete --------------------------------------------------------------
   const handleDelete = (id) => {
-    if (!canDelete) { showErrorDialog("Access Denied", "Only Super Admins can delete unused stock items. Contact your Super Admin if you need this action performed."); return; }
-    setConfirmDialog({ open: true, title: "Delete part?", message: "Delete this stock item? Permanent deletion is only possible when it has no stock, supply, request, or audit history. Otherwise archive it from the details screen." });
+    if (!canDelete) {
+      showErrorDialog(
+        "Access Denied",
+        "Only superadmins can delete parts. Contact your superadmin if you need this action performed."
+      );
+      return;
+    }
+
+    setConfirmDialog({
+      open: true,
+      title: "Delete part?",
+      message: "Delete this part from inventory?",
+    });
     confirmDialogAction.current = async () => {
-      try { await api(`/store/${id}`, { method: "DELETE" }); await reloadItems(); notifyStoreChanged(); flash("Stock item deleted."); }
-      catch (err) { alert(err.message); }
+      try {
+        const res = await fetch(`${API_BASE}/store/${id}`, {
+          method: "DELETE",
+          headers: authHeaders(),
+        });
+        const data = await safeJson(res);
+        if (!res.ok) throw new Error(data.message || "Failed to delete part.");
+        setItems((prev) => prev.filter((item) => item._id !== id));
+        notifyStoreChanged();
+        setSuccessMsg("Part deleted.");
+        setTimeout(() => setSuccessMsg(""), 3000);
+      } catch (err) {
+        alert(err.message);
+      }
     };
   };
-  const closeConfirmDialog = () => { setConfirmDialog({ open: false, title: "", message: "" }); confirmDialogAction.current = null; };
-  const submitConfirmDialog = async () => { if (confirmDialogAction.current) await confirmDialogAction.current(); closeConfirmDialog(); };
+
+  const closeConfirmDialog = () => {
+    setConfirmDialog({ open: false, title: "", message: "" });
+    confirmDialogAction.current = null;
+  };
+
+  const submitConfirmDialog = async () => {
+    if (confirmDialogAction.current) {
+      await confirmDialogAction.current();
+    }
+    closeConfirmDialog();
+  };
 
   // ---- owed stock: lookup + settle flow ---------------------------------------
   const owedMap = useMemo(() => owedByPart(owed), [owed]);
@@ -352,9 +491,9 @@ export const useStorePage = () => {
   //               or null when opened manually from the Owed chip (no cap).
   // Only users allowed to record repayments see it (the backend enforces the
   // same rule); everyone else just sees the owed chip as information.
-  const openSettle = (serialNumber, description, restocked = null) => {
+  const openSettle = (partNumber, description, restocked = null) => {
     if (!canSettle) return;
-    const group = owedMap.get(partKey(serialNumber));
+    const group = owedMap.get(partKey(partNumber));
     if (!group || group.total <= 0) return;
     let left = restocked ?? Infinity;
     const options = group.entries.map((e) => {
@@ -362,7 +501,7 @@ export const useStorePage = () => {
       left -= q;
       return { clientId: e.clientId, companyName: e.companyName, goodsSupplied: e.goodsSupplied, serialNumber: e.serialNumber, owed: e.owed, quantity: String(q) };
     });
-    setSettleDialog({ open: true, partNumber: partKey(serialNumber), description, restocked, options, error: "" });
+    setSettleDialog({ open: true, partNumber: partKey(partNumber), description, restocked, options, error: "" });
   };
 
   // Called after stock is added: only opens when that part is actually owed.
@@ -409,22 +548,6 @@ export const useStorePage = () => {
     }));
   };
 
-  // ---- rows: the server's page + owed information -------------------------------
-  const rows = useMemo(() => list.rows.map((item) => {
-    const group = owedMap.get(partKey(item.serialNumber));
-    const owedQty = group?.total ?? 0;
-    return { ...item, id: item.allocationId ?? item._id, updatedAtDisplay: formatDate(item.updatedAt), owedQty, owedEntries: group?.entries ?? [], freeQty: item.quantity - owedQty };
-  }), [list.rows, owedMap]);
-
-  // FSR-STO-014: cards come from the server and cover every matching record, split by item type.
-  const summary = list.summary ?? { Part: {}, Consumable: {}, total: {} };
-
-  // ---- export: server-side, every matching row on every page, permission-checked and logged
-  const handleExport = async () => {
-    if (!canExport) { showErrorDialog("Access Denied", "You do not have permission to export Store records. Ask a Super Admin to grant Store export."); return; }
-    if (list.total === 0) { alert("There's nothing to export with the current filters."); return; }
-    try { await downloadFile(`/store/export${qs({ ...queryParams, sort: sort.field })}`, "store-inventory.csv"); }
-    catch (err) { showErrorDialog("Export failed", err.message); }
   // ---- derived data: summary counts (always across ALL items) ----------------
   const summary = useMemo(() => {
     const totalParts = items.length;
@@ -489,10 +612,17 @@ export const useStorePage = () => {
     downloadCsv(filtered, `store-inventory-${scope}-${stamp}.csv`);
   };
 
-  // ---- import: the dialog owns its own flow (preview -> confirm) -----------------------
+  // ---- excel import ------------------------------------------------------------
+  // Flow: pick file → parse + validate in the browser → preview dialog →
+  // confirm → POST valid rows to /store/bulk in chunks (backend guide above).
+  const EMPTY_IMPORT = { open: false, fileName: "", rows: [], missingColumns: [], error: "" };
+  const [importState, setImportState] = useState(EMPTY_IMPORT);
+  const [importParsing, setImportParsing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState(0);
+  const [skipDuplicates, setSkipDuplicates] = useState(true);
+
   const openImportIfAuthorised = () => {
-    if (!canImport) { showErrorDialog("Access Denied", "You need the Store import permission. Ask a Super Admin to grant it."); return; }
-    setImportOpen(true);
     if (!canImport) {
       showErrorDialog("Access Denied", "Only superadmins can import parts from Excel.");
       return;
@@ -589,33 +719,106 @@ export const useStorePage = () => {
       setImportProgress(0);
     }
   };
-  const closeImport = async (imported) => {
-    setImportOpen(false);
-    if (imported) { await reloadItems(); notifyStoreChanged(); fetchOwed(); flash("Import finished."); }
+
+  const handleDownloadTemplate = async () => {
+    try {
+      await downloadStoreTemplate(MACHINE_TYPES);
+    } catch {
+      showErrorDialog("Template failed", 'Could not create the template. Make sure "xlsx" is installed (npm install xlsx).');
+    }
   };
 
+  // ---- low-stock filter toggle -------------------------------------------------
   const toggleLowStockOnly = () => setLowStockOnly((v) => !v);
   const clearLowStockOnly = () => setLowStockOnly(false);
   const toggleOwedOnly = () => setOwedOnly((v) => !v);
   const clearOwedOnly = () => setOwedOnly(false);
 
+  // ---- public API returned to the UI component --------------------------------
   return {
-    clients, items, reloadItems, rows, list, summary, isAllTab, currentMachineType, loading, loadError,
-    categories, activeCategories, settings, loadCategories, loadSettings,
-    activeTab, handleTabChange,
-    paging, setPaging, sort, setSort,
-    itemTypeFilter, setItemTypeFilter, classificationFilter, setClassificationFilter, showArchived, setShowArchived,
-    formOpen, setFormOpen, openFormIfAuthorised, form, serialPreview, submitting, handleFormChange, handleAdd,
-    consumableLines, setConsumableLines, addLine, assignableMachines,
-    handleDelete, openMetadataEditor, metadataDialog, changeMetadata, closeMetadataEditor, saveMetadata, savingMetadata,
-    search, setSearch,
-    owedOnly, toggleOwedOnly, clearOwedOnly, totalOwed, canSettle, openSettle, settleDialog, settling, closeSettle, changeSettleQty, confirmSettle,
-    lowStockOnly, toggleLowStockOnly, clearLowStockOnly,
-    confirmDialog, closeConfirmDialog, submitConfirmDialog,
+    // data
+    clients,
+    rows,
+    filtered,
+    summary,
+    isAllTab,
+    currentMachineType,
+    loading,
+    loadError,
+
+    // tabs
+    activeTab,
+    handleTabChange,
+
+    // form state + handlers
+    formOpen,
+    setFormOpen,
+    openFormIfAuthorised,
+    form,
+    submitting,
+    handleFormChange,
+    handleAdd,
+
+    // row actions
+    adjustQuantity,
+    handleDelete,
+
+    // search
+    search,
+    setSearch,
+
+    // owed to clients
+    owedOnly,
+    toggleOwedOnly,
+    clearOwedOnly,
+    totalOwed,
+    canSettle,
+    openSettle,
+    settleDialog,
+    settling,
+    closeSettle,
+    changeSettleQty,
+    confirmSettle,
+
+    // low stock filter
+    lowStockOnly,
+    toggleLowStockOnly,
+    clearLowStockOnly,
+
+    // confirm dialog
+    confirmDialog,
+    closeConfirmDialog,
+    submitConfirmDialog,
+
+    // export
     handleExport,
-    importOpen, openImportIfAuthorised, closeImport,
-    adminOpen, setAdminOpen, detailsId, setDetailsId,
-    successMsg, errorDialog, closeErrorDialog,
-    canAddPart, canImport, canEditMetadata, canDelete, canExport, canAssign, isSuper,
+
+    // excel import
+    importState,
+    importParsing,
+    importing,
+    importProgress,
+    importSummary,
+    skipDuplicates,
+    setSkipDuplicates,
+    openImportIfAuthorised,
+    closeImport,
+    handleImportFile,
+    confirmImport,
+    handleDownloadTemplate,
+
+    // feedback
+    successMsg,
+
+    // error / access-denied dialog
+    errorDialog,
+    closeErrorDialog,
+
+    // permissions
+    canAddPart,
+    canImport,
+    canAdjustQuantity,
+    canDelete,
+    canExport,
   };
 };

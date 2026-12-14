@@ -207,10 +207,6 @@ const buildSupplyNotifications = (notifications, supplies = [], dateFormat) => {
   });
 };
 
-// Low-stock alerts are NOT computed here any more. They are created by the server when an
-// allocation crosses its (configurable, per item type) threshold, once per crossing, and arrive
-// with the other stored notifications below (FSR-STO-015, 016, 072, 073). The old client-side
-// rule used a fixed threshold of 2 for every item and repeated every day.
 const buildLowStockNotification = (notifications, storeItems = [], stored = []) => {
   const reported=new Set(stored.filter(n=>n.event==="store_low_stock").map(n=>String(n.allocationId)));
   const lowStockItems = storeItems.filter((item) => item.quantity <= (item.lowStockThreshold??2) && !reported.has(String(item._id??item.id)));
@@ -246,8 +242,6 @@ const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
   rows.forEach((n) => {
     notifications.push({
       id: `${SCHEDULE_ID_PREFIX}${n._id}`,
-      // Store low-stock alerts keep the "alert" look and obey the person's low-stock toggle.
-      type: n.type === "store" ? "alert" : "schedule",
       type: n.event === "store_low_stock" ? "alert" : n.type === "supply" || n.event === "machine_part_borrowed" ? "supply" : "schedule",
       event: n.event,
       title: n.title,
