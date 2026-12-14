@@ -14,6 +14,8 @@ import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import InsertDriveFileOutlinedIcon from "@mui/icons-material/InsertDriveFileOutlined";
 import {
+  API_BASE, authBearer, authJson, safeJson, canRecordTransfers,
+  fetchOwedList, repayOwed,
   API_BASE, canRecordTransfers,
   fetchOwedList,
 } from "./supply.owed";
@@ -22,6 +24,57 @@ import {
 // NOTE: the TRANSFER_REQUIRES_ADMIN switch (who may take stock from another
 // client / record repayments) now lives in supply.owed.jsx, shared with Store.
 
+// Store/Supply integration: stock issues select a system serial and debit the
+// selected StoreAllocation in the same atomic workflow that writes the Supply
+// record and, for cross-client borrowing, one SupplyLedger obligation. Stock
+// returns/reversals are intentionally not inferred; they need an explicit rule.
+
+// ── export helpers ────────────────────────────────────────────────────────────
+
+export const exportCSV = (rows) => {
+  const headers = [
+    "ID", "Goods Supplied", "System Serial", "Qty",
+    "Client", "Supply Date", "Taken From", "Transfer Note", "Logged By", "Attachments",
+  ];
+  const data = rows.map((r) => [
+    displayId(r),
+    r.goodsSupplied,
+    r.serialNumber ?? "",
+    r.quantity,
+    r.client?.companyName ?? "",
+    r.supplyDate,
+    r.takenFrom?.companyName ?? "",
+    r.transferNote ?? "",
+    r.user ? `${r.user.firstName} ${r.user.surname}` : "",
+    (r.attachments || []).map((f) => f.name).join("; "),
+  ]);
+  const content = [headers, ...data]
+    .map((row) => row.map((v) => `"${v}"`).join(","))
+    .join("\n");
+  const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `zutrad_supply_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+export const exportJSON = (rows) => {
+  const serializable = rows.map((r) => ({
+    ...r,
+    attachments: (r.attachments || []).map((f) => f.name),
+  }));
+  const blob = new Blob([JSON.stringify(serializable, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `zutrad_supply_${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
 // ══════════════════════════════════════════════════════════════════════════════
 // BACKEND GUIDE, TAKING STOCK FROM ANOTHER CLIENT  ("owed" ledger)
 // ══════════════════════════════════════════════════════════════════════════════
@@ -189,6 +242,11 @@ export const fileIcon = (filename) => {
 const EMPTY_FORM = {
   goodsSupplied: "",
   serialNumber: "", // must match a part in the Store; stock is deducted from it
+  quantity: "",
+  supplyDate: "",
+  clientId: "",
+  sourceOwnerId: "", // blank means General Stock; otherwise use this client's allocation
+  transferNote: "",  // required when the source owner differs from the receiving client
   partNumber: "",
   quantity: "",
   supplyDate: "",
@@ -204,6 +262,13 @@ export const useSupply = () => {
   // ── permission flags ───────────────────────────────────────────────────────
   const canLogSupply = hasPermission("supply");
   const canDelete    = isSuperAdmin();
+  const canExport    = isAdminOrSuper();
+  const canDownload  = isAdminOrSuper(); // download attachments
+  // Cross-client borrowing and repayment are administrator-controlled.
+  const canTransfer  = canRecordTransfers();
+
+  // ── core data ───────────────────────────────────────────────────────────────
+  const [rows,        setRows]        = useState([]);
   const canExport    = canLogSupply && (isAdminOrSuper() || hasPermission("supply:export"));
   const canDownload  = canLogSupply; // server enforces record scope and clean scan
   // Taking stock from another client / repaying what is owed
@@ -221,6 +286,8 @@ export const useSupply = () => {
   // owed: [{ client, partNumber, goodsSupplied, owed, lastTakenAt }]
   const [owed,       setOwed]       = useState([]);
   const [owedOpen,   setOwedOpen]   = useState(false);
+  const [repayDialog, setRepayDialog] = useState({ open: false, item: null, quantity: "", note: "", error: "" });
+  const [repaying,   setRepaying]   = useState(false);
   const [repayDialog, setRepayDialog] = useState({ open: false, item: null });
 
   // ── ui state ────────────────────────────────────────────────────────────────
@@ -245,6 +312,7 @@ export const useSupply = () => {
     closeConfirmDialog();
   };
 
+  const openFormIfAuthorised = () => {
   // FSR-SUP-018: a correction is a NEW entry linked to a reversed original. `replaceFrom` holds that original.
   const [replaceFrom, setReplaceFrom] = useState(null);
   const openFormIfAuthorised = (replacing = null) => {
@@ -267,6 +335,7 @@ export const useSupply = () => {
     if (!canDownload) {
       showErrorDialog(
         "Access Denied",
+        "Only administrators and superadmins can download attachments."
         "You do not have access to this attachment."
       );
       return;
@@ -279,6 +348,7 @@ export const useSupply = () => {
     closeDownloadDialog();
 
     if (!storedName) {
+      // Legacy entry saved before the file-upload feature was added —
       // Legacy entry saved before the file-upload feature was added -
       // it only has a display name, no stored file on disk.
       showErrorDialog(
@@ -300,6 +370,7 @@ export const useSupply = () => {
         throw new Error(body.message || `Download failed (${res.status}).`);
       }
 
+      // Success — the response is the raw file binary, not JSON
       // Success, the response is the raw file binary, not JSON
       const blob = await res.blob();
       const url  = URL.createObjectURL(blob);
@@ -323,6 +394,7 @@ export const useSupply = () => {
   // ── form state ──────────────────────────────────────────────────────────────
   const [form,        setForm]        = useState(EMPTY_FORM);
   const [formError,   setFormError]   = useState("");
+  const [submitting,  setSubmitting]  = useState(false);
   const [attachments, setAttachments] = useState([]); // File[] from <input type="file">
 
   // ── toast helpers ──────────────────────────────────────────────────────────
@@ -335,6 +407,10 @@ export const useSupply = () => {
     setLoading(true);
     setLoadError("");
     try {
+      const res  = await fetch(`${API_BASE}/supply`, { headers: authBearer() });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.message || "Failed to load supply log.");
+      setRows(data);
       const res  = await fetch(`${API_BASE}/supply?status=all`, { headers: authBearer() });
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.message || "Failed to load supply log.");
@@ -360,6 +436,10 @@ export const useSupply = () => {
     }
   };
 
+  // Aggregated "we owe these clients" list — GET /supply/owed (guide step 4)
+  const fetchOwed = async () => {
+    try {
+      setOwed(await fetchOwedList());
   // Aggregated "we owe these clients" list, GET /supply/owed (guide step 4)
   const fetchOwed = async () => {
     try {
@@ -369,6 +449,9 @@ export const useSupply = () => {
     }
   };
 
+  useEffect(() => {
+    fetchRows();
+    fetchOwed();
   // ── withdraw / delete (entries that never posted) ──────────────────────────────
   const userId = getCurrentUser()?._id;
   const isMine = (entry) => String(entry?.user?._id ?? entry?.user) === String(userId);
@@ -431,6 +514,8 @@ export const useSupply = () => {
   }, []);
 
   // ── derived stats ─────────────────────────────────────────────────────────
+  const totalQty      = rows.reduce((acc, r) => acc + (Number(r.quantity) || 0), 0);
+  const uniqueClients = new Set(rows.map((r) => r.client?.id ?? r.client?._id)).size;
   const postedRows    = rows.filter((r) => r.status === "posted");
   const postedCount=new Set(postedRows.map(r=>r.entryId)).size;
   const unitsByType=postedRows.reduce((a,r)=>({...a,[r.itemType??"part"]:(a[r.itemType??"part"]??0)+Number(r.quantity||0)}),{});
@@ -442,6 +527,10 @@ export const useSupply = () => {
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
       const q = search.toLowerCase();
+      const matchSearch =
+        !q ||
+        r.goodsSupplied?.toLowerCase().includes(q) ||
+        r.storeItem?.stockCode?.toLowerCase().includes(q) ||
       const date=String(r.entry?.supplyDateKey||r.supplyDate||"").slice(0,10);
       if(historyFilters.from&&date<historyFilters.from||historyFilters.to&&date>historyFilters.to)return false;
       if(["itemType","source","status"].some(k=>historyFilters[k]!=="all"&&historyFilters[k]!==r[k==="source"?"sourceKind":k]))return false;
@@ -457,6 +546,7 @@ export const useSupply = () => {
         clientFilter === "all" || String(r.client?.id ?? r.client?._id) === clientFilter;
       return matchSearch && matchClient;
     });
+  }, [rows, search, clientFilter]);
   }, [rows, search, clientFilter,historyFilters]);
 
   // ── form handlers ─────────────────────────────────────────────────────────
@@ -466,6 +556,13 @@ export const useSupply = () => {
     const { name, value } = e.target;
     setForm((prev) => {
       const next = { ...prev, [name]: value };
+      // Changing the receiving client clears the old source choice to avoid
+      // silently turning a same-client issue into a cross-client borrowing.
+      if (name === "clientId" && String(value) !== String(prev.clientId)) {
+        next.sourceOwnerId = "";
+        next.transferNote = "";
+      }
+      if (name === "sourceOwnerId" && (!value || String(value) === String(prev.clientId))) next.transferNote = "";
       // The client receiving the goods can't also be the one taken from
       if (name === "clientId" && String(value) === String(prev.takenFromClientId)) {
         next.takenFromClientId = "";
@@ -486,18 +583,195 @@ export const useSupply = () => {
     setFormError("");
   };
 
+  // ── submit — multipart/form-data so files are actually uploaded ────────────
+  // DO NOT set Content-Type header — the browser sets it with the correct
+  // multipart boundary automatically when the body is a FormData instance.
+  // Setting it manually breaks multer's parser on the server.
+  const handleSubmit = async () => {
+    if (!canLogSupply) {
+      showErrorDialog(
+        "Access Denied",
+        "You don't have permission to log supply. Ask an administrator to grant you supply access."
+      );
+      return;
+    }
+
+    const { goodsSupplied, serialNumber, quantity, supplyDate, clientId, sourceOwnerId, transferNote } = form;
+    const isCrossClientBorrow = Boolean(sourceOwnerId && String(sourceOwnerId) !== String(clientId));
+    if (!goodsSupplied.trim()) { setFormError("Goods Supplied is required."); return; }
+    if (!serialNumber.trim())  { setFormError("Serial Number is required.");  return; }
+    if (!quantity || Number(quantity) <= 0) { setFormError("Enter a valid quantity."); return; }
+    if (!supplyDate)           { setFormError("Supply Date is required.");    return; }
+    if (!clientId)             { setFormError("Please select a client.");     return; }
+
+    if (isCrossClientBorrow) {
+      if (!canTransfer) {
+        showErrorDialog("Access Denied", "Only administrators and superadmins can issue stock from another client's allocation.");
+        return;
+      }
+      if (!transferNote.trim()) { setFormError("Add a note explaining why stock was taken from another client."); return; }
+    }
+
+    setSubmitting(true);
+    try {
+      const fd = new FormData();
+      fd.append("goodsSupplied", goodsSupplied);
+      fd.append("serialNumber",  serialNumber.trim());
+      fd.append("quantity",      quantity);
+      fd.append("supplyDate",    supplyDate);
+      fd.append("clientId",      clientId);
+      if (isCrossClientBorrow) {
+        // This selects the source client allocation and creates one owed-ledger
+        // entry in the existing shared Supply workflow.
+        fd.append("takenFromClientId", sourceOwnerId);
+        fd.append("transferNote", transferNote.trim());
+      } else if (sourceOwnerId) {
+        // A client can receive goods from its own holding without creating debt.
+        fd.append("sourceOwnerId", sourceOwnerId);
+      }
+      // Append each File object under the key "files" — multer's
+      // upload.array("files") picks them all up on the server side.
+      attachments.forEach((file) => fd.append("files", file));
+
+      const res  = await fetch(`${API_BASE}/supply`, {
+        method:  "POST",
+        headers: authBearer(), // no Content-Type — critical for multipart
+        body:    fd,
+      });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.message || "Failed to add supply log.");
+
+      setRows((prev) => [data, ...prev]);
+      if (isCrossClientBorrow) fetchOwed(); // a new "owed" record was created server-side
+      notifySupplyChanged();
+      resetForm();
+      setFormOpen(false);
+      showToast("Supply log added successfully.");
+    } catch (err) {
+      setFormError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancelForm = () => {
   const handleCancelForm = () => {
     setReplaceFrom(null);
     setFormOpen(false);
     resetForm();
   };
 
+  // ── delete handlers ───────────────────────────────────────────────────────
+
+  const handleDelete = (id) => {
+    if (!canDelete) {
+      showErrorDialog(
+        "Access Denied",
+        "Only superadmins can delete entries. Contact your superadmin if you need this action performed."
+      );
+      return;
+    }
+
+    setConfirmDialog({
+      open: true,
+      title: "Delete supply entry?",
+      message: "Delete this supply entry? This cannot be undone.",
+    });
+    confirmDialogAction.current = async () => {
+      try {
+        const res  = await fetch(`${API_BASE}/supply/${id}`, {
+          method:  "DELETE",
+          headers: authBearer(),
+        });
+        const data = await safeJson(res);
+        if (!res.ok) throw new Error(data.message || "Failed to delete entry.");
+        setRows((prev) => prev.filter((r) => r._id !== id));
+        fetchOwed(); // server reversed any linked "owed" record
+        notifySupplyChanged();
+        showToast("Entry deleted.");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  };
+
+  const handleBulkDelete = () => {
+    if (!canDelete) {
+      showErrorDialog(
+        "Access Denied",
+        "Only superadmins can delete entries. Contact your superadmin if you need this action performed."
+      );
+      return;
+    }
+
+    setConfirmDialog({
+      open: true,
+      title: "Delete selected entries?",
+      message: `Delete ${selectedIds.length} selected entries? This cannot be undone.`,
+    });
+    confirmDialogAction.current = async () => {
+      try {
+        const res  = await fetch(`${API_BASE}/supply/bulk-delete`, {
+          method:  "POST",
+          headers: authJson(),
+          body:    JSON.stringify({ ids: selectedIds }),
+        });
+        const data = await safeJson(res);
+        if (!res.ok) throw new Error(data.message || "Failed to delete entries.");
+        setRows((prev) => prev.filter((r) => !selectedIds.includes(r._id)));
+        fetchOwed();
+        notifySupplyChanged();
+        showToast(data.message || `${selectedIds.length} entries deleted.`);
+        setSelectedIds([]);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  };
+
+  // ── repaying what is owed ─────────────────────────────────────────────────
+  // POST /supply/owed/repay { clientId, serialNumber, quantity, note }
   // ── repaying what is owed ─────────────────────────────────────────────────
   // POST /supply/owed/repay { clientId, partNumber, quantity, note } (guide step 5)
   const openRepay = (item) => {
     if (!canTransfer) {
       showErrorDialog("Access Denied", "Only administrators and superadmins can record repayments.");
       return;
+    }
+    setRepayDialog({ open: true, item, quantity: String(item.owed), note: "", error: "" });
+  };
+
+  const closeRepay = () => {
+    if (repaying) return;
+    setRepayDialog({ open: false, item: null, quantity: "", note: "", error: "" });
+  };
+
+  const changeRepay = (field, value) =>
+    setRepayDialog((d) => ({ ...d, [field]: value, error: "" }));
+
+  const confirmRepay = async () => {
+    const { item, quantity, note } = repayDialog;
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) { changeRepay("error", "Enter a quantity above 0."); return; }
+    if (qty > item.owed) { setRepayDialog((d) => ({ ...d, error: `You only owe ${item.owed}. Enter ${item.owed} or less.` })); return; }
+
+    setRepaying(true);
+    try {
+      const clientId = item.client?.id ?? item.client?._id;
+      await repayOwed({
+        clientId,
+        serialNumber: item.serialNumber,
+        goodsSupplied: item.goodsSupplied,
+        quantity: qty,
+        note: note.trim(),
+      });
+      await fetchOwed();
+      setRepayDialog({ open: false, item: null, quantity: "", note: "", error: "" });
+      showToast(`Repayment of ${qty} recorded.`);
+    } catch (err) {
+      setRepayDialog((d) => ({ ...d, error: err.message }));
+    } finally {
+      setRepaying(false);
     }
     setRepayDialog({ open: true, item });
   };
@@ -509,6 +783,25 @@ export const useSupply = () => {
   // ── clear filters ─────────────────────────────────────────────────────────
   const clearFilters = () => {
     setSearch("");
+    setClientFilter("all");
+  };
+
+  // ── gated export handlers — admin/superadmin only ─────────────────────────
+  const handleExportCSV = () => {
+    if (!canExport) {
+      showErrorDialog("Access Denied", "Only administrators and superadmins can export data.");
+      return;
+    }
+    exportCSV(filteredRows);
+  };
+
+  const handleExportJSON = () => {
+    if (!canExport) {
+      showErrorDialog("Access Denied", "Only administrators and superadmins can export data.");
+      return;
+    }
+    exportJSON(filteredRows);
+  };
     setClientFilter("all");setHistoryFilters({itemType:"all",source:"all",status:"all",from:"",to:""});
   };
 
@@ -521,6 +814,7 @@ export const useSupply = () => {
   return {
     // data
     rows,
+    filteredRows,
     entries,
     filteredRows,
     replaceFrom,
@@ -534,6 +828,7 @@ export const useSupply = () => {
     clients,
 
     // stats
+    totalQty,
     totalQty, postedCount, unitsByType,
     uniqueClients,
 
@@ -541,6 +836,7 @@ export const useSupply = () => {
     search,
     setSearch,
     clientFilter,
+    setClientFilter,
     setClientFilter,historyFilters,setHistoryFilters,
     clearFilters,
 
@@ -550,10 +846,17 @@ export const useSupply = () => {
     setFormOpen,
     openFormIfAuthorised,
     formError,
+    submitting,
     attachments,
     setAttachments,
     handleChange,
     handleFileChange,
+    handleSubmit,
+    handleCancelForm,
+
+    // delete
+    handleDelete,
+    handleBulkDelete,
     handleCancelForm,
 
     // delete
@@ -589,6 +892,11 @@ export const useSupply = () => {
     owedOpen,
     setOwedOpen,
     repayDialog,
+    repaying,
+    openRepay,
+    closeRepay,
+    changeRepay,
+    confirmRepay,
     openRepay,
     closeRepay,
     canTransfer,
@@ -601,4 +909,5 @@ export const useSupply = () => {
     canExport,
     canDownload,
   };
+};
 };

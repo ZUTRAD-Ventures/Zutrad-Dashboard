@@ -45,6 +45,12 @@ const describeError = async (res) => {
 export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports"];
 // "schedule:import" and "schedule:export" are special Schedule grants (FSR-SCH-024 /
 // 025). Only a Super Admin can give or take them, so they appear only in this list.
+// "store:import" / "store:export" are the Store equivalents (FSR-STO-017 / 020), also Super Admin only.
+export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "reportExport", "store:import", "store:export", "administrator"];
+
+// Readable names for the permission picker. Plain page names (store, supply, ...)
+// show as they are; the Schedule grants get a friendly label.
+const PAGE_LABELS = { "schedule:import": "Schedule import", "schedule:export": "Schedule export", reportExport: "Report export", "store:import": "Store import", "store:export": "Store export" };
 export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "supply:import", "supply:export", "reportExport", "administrator"];
 
 // Readable names for the permission picker. Plain page names (store, supply, ...)
