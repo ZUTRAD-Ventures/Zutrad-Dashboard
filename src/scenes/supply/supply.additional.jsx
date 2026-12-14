@@ -94,16 +94,16 @@ const saveText=(text,name,type='text/csv')=>{const u=URL.createObjectURL(new Blo
 export function SupplyImportDialog({onClose,onSubmitted}){
   const {colors,ui,a11y}=useKit();
   const a=useAction(),[sheet,setSheet]=useState(null),[files,setFiles]=useState([]),[preview,setPreview]=useState(null),[report,setReport]=useState(null),[ack,setAck]=useState(false),[batchId,setBatchId]=useState(()=>key());
-  const reset=()=>{setPreview(null);setReport(null);setAck(false);setBatchId(key());};
+  const reset=()=>{setPreview(null);setReport(null);setAck(false);};
   const payload=()=>{const d=new FormData();d.append('sheet',sheet);files.forEach(f=>d.append('attachments',f));d.append('batchId',batchId);d.append('acknowledged',String(ack));if(preview?.previewToken)d.append('previewToken',preview.previewToken);return d;};
   const runPreview=()=>a.run(async()=>{setPreview(await supplyCall('/supply/import/preview','POST',payload()));setAck(false);});
   const confirm=()=>a.run(async()=>{setReport(await supplyCall('/supply/import/confirm','POST',payload()));onSubmitted('Import entries submitted for independent approval.');});
-  const refresh=()=>a.run(async()=>setReport(await supplyCall('/supply/import/'+batchId)));
-  const cancel=()=>a.run(async()=>{if(!window.confirm('Cancel all still-pending entries? Posted entries will remain.'))return;setReport(await supplyCall('/supply/import/'+batchId+'/cancel','POST',{}));onSubmitted('Pending import entries cancelled.');});
+  const refresh=()=>a.run(async()=>setReport(await supplyCall('/supply/import/'+encodeURIComponent(batchId))));
+  const cancel=()=>a.run(async()=>{if(!window.confirm('Cancel all still-pending entries? Posted entries will remain.'))return;setReport(await supplyCall('/supply/import/'+encodeURIComponent(batchId)+'/cancel','POST',{}));onSubmitted('Pending import entries cancelled.');});
   const template=()=>a.run(async()=>{const XLSX=await import('xlsx'),wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([IMPORT_HEADERS]),'Supply');XLSX.writeFile(wb,'supply_import.xlsx');});
   const errors=report?.errors??preview?.errors??[];
   const close=()=>{if(!report&&(sheet||files.length)&&!window.confirm('Discard selected import files and preview?'))return;onClose();};
-  const KEYS=['Posted','Awaiting approval','Rejected','Skipped','Failed','Cancelled'];
+  const KEYS=['Posted','Awaiting approval','Rejected','Skipped','Failed','Cancelled','Expired','Unprocessed'];
   return <Shell title="Grouped supply import" subtitle="Bulk upload of supply entries" icon={<UploadFileOutlinedIcon/>} onClose={close} {...a}
     action={!report&&<PrimaryButton busy={a.busy} disabled={a.busy||!preview||!preview.entries.some(e=>!e.errors.length)||preview.fileErrors?.length>0||(preview.entries.some(e=>e.warning)&&!ack)} onClick={confirm}>Confirm valid entries</PrimaryButton>}>
     <Notice severity="info">CSV or XLSX, 500 rows and 5 MB maximum. Rows with the same Entry Key form one entry. Use ISO dates, source values general_stock, own_allocation, other_client or machine; use the machine assignment ID in Taken From for machine stock. Separate attachment names with semicolons. Confirmation never posts stock.</Notice>
@@ -113,6 +113,8 @@ export function SupplyImportDialog({onClose,onSubmitted}){
     </Box>
     {!report&&<>
       <SectionHeading>Files</SectionHeading>
+      <Fv label="Batch ID (keep for recovery)" value={batchId} onChange={v=>{setBatchId(v);reset();}}/>
+      <Box display="flex" gap="8px"><SecondaryButton disabled={a.busy} onClick={refresh}>Find existing batch</SecondaryButton><SecondaryButton disabled={a.busy} onClick={()=>{setBatchId(key());reset();}}>New batch ID</SecondaryButton></Box>
       <FileDrop files={sheet?[sheet]:[]} setFiles={fs=>{setSheet(fs[0]??null);reset();}} multiple={false} accept=".csv,.xlsx" disabled={a.busy} label="Choose spreadsheet" hint="CSV or XLSX. Click to choose, or drag it here"/>
       <FileDrop files={files} setFiles={fs=>{setFiles(fs);reset();}} accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.zip" disabled={a.busy} label="Choose attachments or one ZIP" hint="Optional. Click to choose files, or drag them here"/>
       <Box><SecondaryButton startIcon={<SearchOutlinedIcon/>} disabled={a.busy||!sheet} onClick={runPreview}>Validate preview</SecondaryButton></Box>
@@ -121,10 +123,10 @@ export function SupplyImportDialog({onClose,onSubmitted}){
       <Box role="status"><RowList>{preview.entries.map(e=>{const bad=e.errors.length>0;const look=statusLook(bad?'rejected':'posted',colors,a11y);return <ListRow key={e.key} sub={`Rows ${e.rows.join(', ')} · ${e.attachments.join(', ')||'No attachments'}`}>
         <Box component="span" display="inline-flex" alignItems="center" gap="8px" flexWrap="wrap"><b>{e.key}</b><Tag label={bad?'Invalid':'Valid'} bg={look.bg} color={look.text}/>{e.warning&&<Tag label="Possible duplicate" color={a11y.danger} border={colors.redAccent[500]}/>}</Box></ListRow>;})}</RowList></Box>
       {preview.entries.some(e=>e.warning)&&<Confirm checked={ack} onChange={setAck} label="I acknowledge possible duplicate entries"/>}</>}
-    {report&&<><SectionHeading right={<Typography fontSize="12px" color={a11y.muted} sx={NUMERIC}>Batch ID: {batchId}</Typography>}>Import report</SectionHeading>
+    {report&&<><SectionHeading right={<Typography fontSize="12px" color={a11y.muted} sx={NUMERIC}>Batch ID: {batchId}</Typography>}>Import report · {report.status}</SectionHeading>
       <Box role="status" sx={{display:'grid',gap:'10px',gridTemplateColumns:{xs:'repeat(2, minmax(0, 1fr))',sm:'repeat(3, minmax(0, 1fr))'}}}>{KEYS.map(k=><Box key={k} sx={{border:`1px solid ${ui.line}`,borderRadius:'8px',px:'14px',py:'10px',backgroundColor:ui.wash}}><Typography fontSize="12px" color={a11y.muted}>{k}</Typography><Typography fontSize="14px" fontWeight={700} color={colors.grey[100]} sx={NUMERIC}>{report.counts[k]?.entries??0} entries / {report.counts[k]?.lines??0} lines</Typography></Box>)}</Box>
       <RowList>{report.entries.map(e=><ListRow key={e.key}>{e.key} · {e.status} · ID {e.entryId??'-'} · attachments {e.attachments} {e.reason??''}</ListRow>)}</RowList>
-      <Box display="flex" gap="8px" flexWrap="wrap"><SecondaryButton onClick={refresh}>Refresh report</SecondaryButton><SecondaryButton onClick={cancel} sx={{color:a11y.danger,borderColor:colors.redAccent[500]}}>Cancel unposted entries</SecondaryButton></Box></>}
+      <Box display="flex" gap="8px" flexWrap="wrap"><SecondaryButton onClick={refresh}>Refresh report</SecondaryButton>{report.status==="interrupted"&&<SecondaryButton onClick={()=>{setReport(null);setPreview(null);setAck(false);}}>Resume with same files</SecondaryButton>}<SecondaryButton onClick={cancel} sx={{color:a11y.danger,borderColor:colors.redAccent[500]}}>Cancel unposted entries</SecondaryButton></Box></>}
     {!!errors.length&&<Block role="alert" title="Validation errors" accent={colors.redAccent[400]} right={<LinkButton startIcon={<DownloadOutlinedIcon/>} onClick={()=>saveText(['Entry,Row,Field,Reason',...errors.map(e=>[e.entry,e.row,e.field,e.reason].map(v=>'"'+String(v??'').replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"').join(','))].join('\n'),'import-errors.csv')}>Download errors</LinkButton>}>
       <Box display="flex" flexDirection="column" gap="6px">{errors.map((e,i)=><Note key={i}>{e.entry||'File'} · row {e.row??'-'} · {e.field}: {e.reason}</Note>)}</Box></Block>}
   </Shell>;

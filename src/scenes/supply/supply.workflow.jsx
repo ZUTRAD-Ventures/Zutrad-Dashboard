@@ -27,6 +27,7 @@ import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import CancelOutlinedIcon from "@mui/icons-material/CancelOutlined";
 import { useDateFormat } from "../settings/dateFormat.logic";
 import { API_BASE } from "./supply.owed";
+import { matchingRepaymentObligations } from "./repaymentSelection";
 import {
   useKit, DialogFrame, Field, Notice, SectionHeading, Block, FileDrop, CancelButton, PrimaryButton,
   SecondaryButton, LinkButton, Meta, Tag, statusLook, btnDangerOutline, btnPositive, NUMERIC, calm,
@@ -144,7 +145,7 @@ export const SupplyRequestDialog = ({ open, onClose, clients, onSubmitted, repla
       // prefilled from the reversed original; the Super Admin can change anything before sending
       setClientId(String(replaceFrom.client?._id ?? replaceFrom.client?.id ?? ""));
       setSupplyDate(lagosToday());
-      setLines((replaceFrom.lines ?? []).map((l) => newLine({ itemType: itemTypeOf(l.itemType), sourceKind: l.sourceKind ?? (l.takenFrom ? "other_client" : l.sourceOwner ? "own_allocation" : "general_stock"), machineId: String(l.sourceMachineId ?? ""), impactAssessment: l.impactAssessment ?? "", storeItemId: String(l.machineAssignment ?? l.storeItem?._id ?? l.storeItem ?? ""), quantity: String(l.quantity), transferNote: l.transferNote ?? "" })));
+      setLines((replaceFrom.lines ?? []).map((l) => newLine({ itemType: itemTypeOf(l.itemType), sourceKind: l.sourceKind ?? (l.takenFrom ? "other_client" : l.sourceOwner ? "own_allocation" : "general_stock"), machineId: String(l.sourceMachineId ?? ""), impactAssessment: l.impactAssessment ?? "", storeItemId: String(l.machineAssignment ?? l.storeAllocation?._id ?? l.storeAllocation ?? ""), quantity: String(l.quantity), transferNote: l.transferNote ?? "" })));
     } else {
       setClientId(""); setSupplyDate(lagosToday()); setLines([newLine()]);
     }
@@ -177,7 +178,7 @@ export const SupplyRequestDialog = ({ open, onClose, clients, onSubmitted, repla
     const payload = lines.map((l) => {
       const s = byId.get(l.storeItemId);
       const cross = s.sourceKind === "other_client";
-      return { storeItemId: s.storeItemId ?? s.id, sourceKind: s.sourceKind, itemType: itemTypeOf(l.itemType), quantity: Number(l.quantity), ...(cross ? { takenFromClientId: s.owner.id, transferNote: l.transferNote.trim() } : {}), ...(s.sourceKind === "machine" ? { machineAssignmentId: s.id, transferNote: l.transferNote.trim(), impactAssessment: l.impactAssessment.trim() } : {}) };
+      return { storeItemId: s.storeItemId, storeAllocationId:s.storeAllocationId, sourceKind: s.sourceKind, itemType: itemTypeOf(l.itemType), quantity: Number(l.quantity), ...(cross ? { takenFromClientId: s.owner.id, transferNote: l.transferNote.trim() } : {}), ...(s.sourceKind === "machine" ? { machineAssignmentId: s.id, transferNote: l.transferNote.trim(), impactAssessment: l.impactAssessment.trim() } : {}) };
     });
     try {
       const r = await api.submitSupply({
@@ -357,11 +358,14 @@ export const RepaymentDialog = ({ open, item, onClose, onSubmitted }) => {
     if (!open || !item) return;
     idem.current = newKey();
     setQuantity(""); setSourceKind("external_receipt"); setSourceItemId(""); setReceiptRef(""); setReceiptMachineType(""); setNote(""); setFiles([]); setError("");
+    let cancelled = false;
+    setObligations([]); setObId("");
     api.obligations().then((all) => {
-      const cid = String(item.client?.id ?? item.client?._id);
-      const mine = all.filter((o) => (!item.id || String(o.id) === String(item.id)) && String(o.sourceClient?.id ?? o.sourceClient?._id) === cid && String(o.serialNumber).toUpperCase() === String(item.serialNumber).toUpperCase() && String(o.machineAssignment ?? "") === String(item.machineAssignment ?? ""));
+      if (cancelled) return;
+      const mine = matchingRepaymentObligations(all, item);
       setObligations(mine); setObId(mine[0]?.id ?? "");
-    }).catch((e) => setError(e.message));
+    }).catch((e) => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; };
   }, [open, item]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ob = obligations.find((o) => o.id === obId);
@@ -375,7 +379,7 @@ export const RepaymentDialog = ({ open, item, onClose, onSubmitted }) => {
     if (sourceKind !== "external_receipt" && !sourceItemId) throw new Error("Choose the stock the repayment comes from.");
     const r = await api.submitRepayment({
       obligationId: ob.id, quantity: q, sourceKind, note: note.trim() || undefined, idempotencyKey: idem.current,
-      ...(sourceKind === "external_receipt" ? { receiptRef: receiptRef.trim(), receiptMachineType } : { sourceItemId }),
+      ...(sourceKind === "external_receipt" ? { receiptRef: receiptRef.trim(), receiptMachineType } : { sourceAllocationId:sourceItemId }),
     }, sourceKind === "external_receipt" ? files : []);
     onSubmitted(r.message);
     onClose();
@@ -395,7 +399,7 @@ export const RepaymentDialog = ({ open, item, onClose, onSubmitted }) => {
       </>}>
       <Block accent={a11y.accent}>
         <Box component="dl" m={0} display="grid" gap="12px 20px" gridTemplateColumns={{ xs: "repeat(2, minmax(0, 1fr))", sm: "repeat(3, minmax(0, 1fr))" }}>
-          <Meta label="Owed to" colors={colors} muted={a11y.muted}>{item?.client?.companyName}{item?.sourceMachineSerial ? ` / machine ${item.sourceMachineSerial}` : ""}</Meta>
+          <Meta label="Owed to" colors={colors} muted={a11y.muted}>{ob?.sourceClient?.companyName ?? item?.client?.companyName ?? "Choose an obligation"}{(ob?.sourceMachineSerial ?? item?.sourceMachineSerial) ? ` / machine ${ob?.sourceMachineSerial ?? item?.sourceMachineSerial}` : ""}</Meta>
           <Meta label="Goods" colors={colors} muted={a11y.muted}>{item?.goodsSupplied}</Meta>
           <Meta label="Serial" colors={colors} muted={a11y.muted}>{item?.serialNumber}</Meta>
           {ob && <Meta label={ob.refNo} colors={colors} muted={a11y.muted} wide>{ob.settlementStatus ?? "Outstanding"}: {ob.outstanding} of {ob.quantity}</Meta>}
@@ -404,7 +408,7 @@ export const RepaymentDialog = ({ open, item, onClose, onSubmitted }) => {
 
       {obligations.length > 1 && (
         <Field select label="Obligation" value={obId} onChange={(e) => setObId(e.target.value)}>
-          {obligations.map((o) => <MenuItem key={o.id} value={o.id}>{o.refNo} · {o.outstanding} outstanding · borrowed by {o.borrowerClient?.companyName ?? "unknown"}</MenuItem>)}
+          {obligations.map((o) => <MenuItem key={o.id} value={o.id}>{o.refNo} · {o.sourceClient?.companyName ?? "Unknown lender"}{o.sourceMachineSerial ? ` / ${o.sourceMachineSerial}` : ""} · {o.outstanding} outstanding · borrowed by {o.borrowerClient?.companyName ?? "unknown"}</MenuItem>)}
         </Field>
       )}
       {!obligations.length && !error && <Notice severity="info">No open obligation was found for this part.</Notice>}
@@ -420,7 +424,7 @@ export const RepaymentDialog = ({ open, item, onClose, onSubmitted }) => {
 
       {sourceKind === "external_receipt" ? (
         <>
-          <Field label="Receipt reference" value={receiptRef} onChange={(e) => setReceiptRef(e.target.value)} inputProps={{ maxLength: 100 }} />
+          <Field label="Unique receipt line reference" helperText="For example INV-123/01; do not reuse a Store receipt line." value={receiptRef} onChange={(e) => setReceiptRef(e.target.value)} inputProps={{ maxLength: 100 }} />
           {ob?.machineAssignment && <Field label="Received part machine type" value={receiptMachineType} onChange={e => setReceiptMachineType(e.target.value)} />}
           <EvidenceInput files={files} setFiles={setFiles} label="Attach receipt" required />
         </>
@@ -548,7 +552,7 @@ export const SettlementReversalDialog = ({ open, onClose, onSubmitted }) => {
 
 // ── approvals queue ──────────────────────────────────────────────────────────
 const KIND_LABEL = { write_off: "Debt write-off", bulk_reversal: "Bulk reversal", supply: "New supply", supply_reversal: "Supply reversal", repayment: "Repayment", settlement_reversal: "Repayment reversal" };
-const REQUEST_STATUS = { pending: ["Awaiting approval", "pending_approval"], approved: ["Approved", "posted"], rejected: ["Rejected", "rejected"], withdrawn: ["Cancelled", "withdrawn"] };
+const REQUEST_STATUS = { pending: ["Awaiting approval", "pending_approval"], approved: ["Approved", "posted"], rejected: ["Rejected", "rejected"], withdrawn: ["Cancelled", "withdrawn"], expired:["Expired","withdrawn"] };
 const fullNameOf = (u) => `${u?.firstName ?? ""} ${u?.surname ?? ""}`.trim() || "-";
 
 export const ApprovalsDialog = ({ open, onClose, currentUserId, onChanged }) => {
@@ -592,7 +596,7 @@ export const ApprovalsDialog = ({ open, onClose, currentUserId, onChanged }) => 
       <Box display="flex" alignItems="center" gap="12px" flexWrap="wrap">
         <Box flex="1 1 220px" maxWidth={{ sm: 300 }}>
           <Field select label="Request status" value={requestStatus} onChange={e => setRequestStatus(e.target.value)}>
-            {[["pending", "Awaiting approval"], ["approved", "Approved"], ["rejected", "Rejected"], ["withdrawn", "Cancelled"], ["all", "All"]].map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+            {[["pending", "Awaiting approval"], ["approved", "Approved"], ["rejected", "Rejected"], ["withdrawn", "Cancelled"], ["expired","Expired"], ["all", "All"]].map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
           </Field>
         </Box>
         <SecondaryButton startIcon={<RefreshOutlinedIcon />} onClick={load} disabled={loading}>Refresh</SecondaryButton>

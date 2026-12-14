@@ -318,7 +318,7 @@ export const useSupply = () => {
   // ── filter state ────────────────────────────────────────────────────────────
   const [search,       setSearch]       = useState("");
   const [clientFilter, setClientFilter] = useState("all");
-  const [historyFilters,setHistoryFilters]=useState({itemType:"all",source:"all",status:"all",from:"",to:""});
+  const [historyFilters,setHistoryFilters]=useState({itemType:"all",source:"all",status:"posted",from:"",to:""});
 
   // ── form state ──────────────────────────────────────────────────────────────
   const [form,        setForm]        = useState(EMPTY_FORM);
@@ -444,7 +444,9 @@ export const useSupply = () => {
       const q = search.toLowerCase();
       const date=String(r.entry?.supplyDateKey||r.supplyDate||"").slice(0,10);
       if(historyFilters.from&&date<historyFilters.from||historyFilters.to&&date>historyFilters.to)return false;
-      if(["itemType","source","status"].some(k=>historyFilters[k]!=="all"&&historyFilters[k]!==r[k==="source"?"sourceKind":k]))return false;
+      if(["itemType","source"].some(k=>historyFilters[k]!=="all"&&historyFilters[k]!==r[k==="source"?"sourceKind":k]))return false;
+      if(historyFilters.status==="unposted"?["posted","reversed"].includes(r.status):historyFilters.status!=="all"&&historyFilters.status!==r.status)return false;
+      if(historyFilters.status==="all"&&!["posted","reversed"].includes(r.status))return false;
       const matchSearch =
         !q ||
         r.goodsSupplied?.toLowerCase().includes(q) ||
@@ -509,11 +511,11 @@ export const useSupply = () => {
   // ── clear filters ─────────────────────────────────────────────────────────
   const clearFilters = () => {
     setSearch("");
-    setClientFilter("all");setHistoryFilters({itemType:"all",source:"all",status:"all",from:"",to:""});
+    setClientFilter("all");setHistoryFilters({itemType:"all",source:"all",status:"posted",from:"",to:""});
   };
 
   // ── gated export handlers, admin/superadmin only ─────────────────────────
-  const exportServer=async(format)=>{try{const query=new URLSearchParams({...historyFilters,search,recipient:clientFilter,format});const res=await fetch(`${API_BASE}/supply/export?${query}`,{headers:authBearer()});if(!res.ok)throw new Error((await safeJson(res)).message??"Export denied.");const u=URL.createObjectURL(await res.blob()),link=document.createElement("a");link.href=u;link.download=`supply-history.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}catch(e){showErrorDialog("Export failed",e.message);}};
+  const exportServer=async(format)=>{try{const query=new URLSearchParams({...historyFilters,status:historyFilters.status==="all"?"posted,reversed":historyFilters.status,search,recipient:clientFilter,format});const res=await fetch(`${API_BASE}/supply/export?${query}`,{headers:authBearer()});if(!res.ok)throw new Error((await safeJson(res)).message??"Export denied.");const u=URL.createObjectURL(await res.blob()),link=document.createElement("a");link.href=u;link.download=`supply-history.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}catch(e){showErrorDialog("Export failed",e.message);}};
   const handleExportCSV=()=>exportServer("csv");
   const handleExportJSON=()=>exportServer("json");
 

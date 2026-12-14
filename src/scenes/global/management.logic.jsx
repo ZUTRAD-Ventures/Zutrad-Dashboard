@@ -44,12 +44,13 @@ const describeError = async (res) => {
 // permission picker — see AVAILABLE_PAGES_SUPER below.
 export const AVAILABLE_PAGES       = ["store", "supply", "maintenance", "reports"];
 // "schedule:import" and "schedule:export" are special Schedule grants (FSR-SCH-024 /
-// 025). Only a Super Admin can give or take them, so they appear only in this list.
-export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "supply:import", "supply:export", "reportExport", "administrator"];
+// 025), alongside Store and Supply import/export grants. Only a Super Admin
+// can give or take these special grants.
+export const AVAILABLE_PAGES_SUPER = [...AVAILABLE_PAGES, "schedule:import", "schedule:export", "supply:import", "supply:export", "store:import", "store:export", "reportExport", "administrator"];
 
 // Readable names for the permission picker. Plain page names (store, supply, ...)
 // show as they are; the Schedule grants get a friendly label.
-const PAGE_LABELS = { "schedule:import": "Schedule import", "schedule:export": "Schedule export", reportExport: "Report export", "supply:import":"Supply import", "supply:export":"Supply export" };
+const PAGE_LABELS = { "schedule:import": "Schedule import", "schedule:export": "Schedule export", reportExport: "Report export", "supply:import":"Supply import", "supply:export":"Supply export", "store:import": "Store import", "store:export": "Store export" };
 export const pageLabel = (p) => PAGE_LABELS[p] || String(p ?? "");
 
 // Roles a super admin can demote an administrator into. Kept separate from
