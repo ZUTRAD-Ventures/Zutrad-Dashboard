@@ -28,10 +28,10 @@ export const canRecordTransfers = () =>
 // same way (trim + uppercase) when saving ledger rows and comparing parts.
 export const partKey = (p) => String(p ?? "").trim().toUpperCase();
 
-const authBearer = () => ({ Authorization: `Bearer ${localStorage.getItem("token")}` });
-const authJson = () => ({ "Content-Type": "application/json", ...authBearer() });
+export const authBearer = () => ({ Authorization: `Bearer ${localStorage.getItem("token")}` });
+export const authJson = () => ({ "Content-Type": "application/json", ...authBearer() });
 
-const safeJson = async (res) => {
+export const safeJson = async (res) => {
   const text = await res.text();
   try {
     return JSON.parse(text);
@@ -48,15 +48,20 @@ export const fetchOwedList = async () => {
   const res = await fetch(`${API_BASE}/supply/owed`, { headers: authBearer() });
   const data = await safeJson(res);
   if (!res.ok) throw new Error(data.message || "Failed to load owed stock.");
-  return Array.isArray(data) ? data : [];
+  return Array.isArray(data) ? data.map((row) => ({
+    ...row,
+    // The ledger is keyed by the system serial, not the manufacturer part number.
+    partNumber: row.serialNumber ?? row.partNumber ?? "",
+  })) : [];
 };
 
 // Record that `quantity` units were replaced for a client. Throws on error.
-export const repayOwed = async ({ clientId, partNumber, goodsSupplied, quantity, note }) => {
+export const repayOwed = async ({ clientId, serialNumber, partNumber, goodsSupplied, quantity, note }) => {
+  const serial = serialNumber ?? partNumber;
   const res = await fetch(`${API_BASE}/supply/owed/repay`, {
     method: "POST",
     headers: authJson(),
-    body: JSON.stringify({ clientId, partNumber, quantity, note }),
+    body: JSON.stringify({ clientId, serialNumber: serial, quantity, note }),
   });
   const data = await safeJson(res);
   if (!res.ok) throw new Error(data.message || "Failed to record repayment.");
@@ -67,17 +72,19 @@ export const repayOwed = async ({ clientId, partNumber, goodsSupplied, quantity,
 export const owedByPart = (list) => {
   const map = new Map();
   (list || []).forEach((o) => {
-    const k = partKey(o.partNumber);
+    const serial = o.serialNumber ?? o.partNumber;
+    const k = partKey(serial);
     const g = map.get(k) || { total: 0, entries: [] };
     g.total += Number(o.owed) || 0;
     g.entries.push({
       clientId: o.client?.id ?? o.client?._id,
       companyName: o.client?.companyName,
-      partNumber: o.partNumber,
+      partNumber: serial,
+      serialNumber: serial,
       goodsSupplied: o.goodsSupplied,
       owed: Number(o.owed) || 0,
     });
     map.set(k, g);
   });
   return map;
-};
+};

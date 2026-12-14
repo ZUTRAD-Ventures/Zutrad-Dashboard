@@ -206,26 +206,10 @@ const buildSupplyNotifications = (notifications, supplies = [], dateFormat) => {
   });
 };
 
-const buildLowStockNotification = (notifications, storeItems = []) => {
-  const lowStockItems = storeItems.filter((item) => item.quantity <= 2);
-  if (lowStockItems.length > 0) {
-    const itemList = lowStockItems.slice(0, 3).map((i) => `${i.machinePart}`).join(", ");
-    const more = lowStockItems.length > 3 ? ` and ${lowStockItems.length - 3} more` : "";
-    // One alert per day rather than per-item — stable within a day so
-    // dismissing/reading it sticks, but naturally resurfaces the next day
-    // if stock is still low.
-    const todayKey = new Date().toISOString().slice(0, 10);
-    notifications.push({
-      id: `alert-lowstock-${todayKey}`,
-      type: "alert",
-      title: "Low Stock Alert",
-      message: `${lowStockItems.length} item(s) at critical stock level: ${itemList}${more}`,
-      time: "today",
-      read: false,
-      createdAt: new Date().toISOString(),
-    });
-  }
-};
+// Low-stock alerts are NOT computed here any more. They are created by the server when an
+// allocation crosses its (configurable, per item type) threshold, once per crossing, and arrive
+// with the other stored notifications below (FSR-STO-015, 016, 072, 073). The old client-side
+// rule used a fixed threshold of 2 for every item and repeated every day.
 
 // Schedule notifications are stored on the server (one row per person per event),
 // so they come straight from GET /schedules/notifications. `link` opens the task;
@@ -240,7 +224,8 @@ const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
   rows.forEach((n) => {
     notifications.push({
       id: `${SCHEDULE_ID_PREFIX}${n._id}`,
-      type: "schedule",
+      // Store low-stock alerts keep the "alert" look and obey the person's low-stock toggle.
+      type: n.type === "store" ? "alert" : "schedule",
       title: n.title,
       message: n.message,
       link: n.restricted ? "" : n.link || "",
@@ -272,7 +257,6 @@ export const generateNotifications = ({ reports = [], maintenances = [], supplie
   buildReportNotifications(notifications, reports, dateFormat);
   buildMaintenanceNotifications(notifications, maintenances, dateFormat);
   buildSupplyNotifications(notifications, supplies, dateFormat);
-  buildLowStockNotification(notifications, storeItems);
   buildSignupNotifications(notifications, signups, dateFormat);
   buildScheduleNotifications(notifications, scheduleNotifs, dateFormat);
 

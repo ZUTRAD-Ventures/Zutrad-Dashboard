@@ -105,8 +105,8 @@ const SupplyPage = () => {
     },
 
     {
-      field: "partNumber",
-      headerName: "Part Number",
+      field: "serialNumber",
+      headerName: "System Serial",
       flex: 0.9,
       renderCell: ({ value }) => (
         <Chip
@@ -352,11 +352,6 @@ const SupplyPage = () => {
               error={!!formError && !form.serialNumber}
             />
             <TextField
-              variant="filled" label="Part Number" name="partNumber"
-              value={form.partNumber} onChange={handleChange} fullWidth
-              error={!!formError && !form.partNumber}
-            />
-            <TextField
               variant="filled" label="Quantity" name="quantity" type="number"
               value={form.quantity} onChange={handleChange} fullWidth
               error={!!formError && (!form.quantity || Number(form.quantity) <= 0)}
@@ -427,32 +422,30 @@ const SupplyPage = () => {
               </Box>
             )}
 
-            {/* ── optional: stock taken from another client's holding ─────── */}
+            {/* ── select which owner allocation supplies the stock ──────── */}
             <TextField
-              select variant="filled" label="Taken From (optional)" name="takenFromClientId"
-              value={form.takenFromClientId} onChange={handleChange}
-              fullWidth disabled={!canTransfer}
-              helperText={
-                canTransfer
-                  ? "Only if this stock was being held for another client"
-                  : "Administrator access required"
-              }
+              select variant="filled" label="Stock Source Allocation" name="sourceOwnerId"
+              value={form.sourceOwnerId} onChange={handleChange}
+              fullWidth
+              helperText="Blank uses General Stock. Select the receiving client to issue from its own allocation. Selecting another client creates a cross-client borrowing obligation."
             >
-              <MenuItem value="">— None (own / general stock) —</MenuItem>
+              <MenuItem value="">General Stock</MenuItem>
               {clients
-                .filter((c) => String(c.id) !== String(form.clientId))
+                .filter((c) => canTransfer || String(c.id) === String(form.clientId))
                 .map((c) => (
-                  <MenuItem key={c.id} value={c.id}>{c.companyName}</MenuItem>
+                  <MenuItem key={c.id} value={c.id}>{c.companyName}{String(c.id) === String(form.clientId) ? " (receiving client)" : ""}</MenuItem>
                 ))}
             </TextField>
-            {form.takenFromClientId && (
+            {form.sourceOwnerId && String(form.sourceOwnerId) !== String(form.clientId) && (
               <TextField
-                variant="filled" label="Why was it taken? (required)" name="transferNote"
+                variant="filled" label="Cross-client borrowing reason (required)" name="transferNote"
                 value={form.transferNote} onChange={handleChange}
                 fullWidth sx={{ gridColumn: "span 2" }}
                 inputProps={{ maxLength: 300 }}
                 error={!!formError && !form.transferNote.trim()}
-                helperText="The client it was taken from will be recorded as owed this quantity until it is replaced."
+                helperText={canTransfer
+                  ? "The source client will be recorded as owed this quantity until stock is replaced."
+                  : "Only administrators and superadmins can use another client's allocation."}
               />
             )}
 
@@ -530,7 +523,7 @@ const SupplyPage = () => {
                 <Table size="small" stickyHeader>
                   <TableHead>
                     <TableRow>
-                      {["Client we owe", "Part Number", "Goods", "Owed", "Last Taken", ""].map((h) => (
+                      {["Client we owe", "System Serial", "Goods", "Owed", "Last Taken", ""].map((h) => (
                         <TableCell
                           key={h || "action"}
                           sx={{ backgroundColor: colors.primary[400], color: colors.grey[300], fontSize: "11px", fontWeight: 700, borderBottom: `1px solid ${colors.primary[300]}` }}
@@ -898,4 +891,4 @@ const SupplyPage = () => {
   );
 };
 
-export default SupplyPage;
+export default SupplyPage;

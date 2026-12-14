@@ -12,7 +12,7 @@ import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import TableChartOutlinedIcon from "@mui/icons-material/TableChartOutlined";
 import InsertDriveFileOutlinedIcon from "@mui/icons-material/InsertDriveFileOutlined";
 import {
-  API_BASE, canRecordTransfers,
+  API_BASE, authBearer, authJson, safeJson, canRecordTransfers,
   fetchOwedList, repayOwed,
 } from "./supply.owed";
 
@@ -20,160 +20,22 @@ import {
 // NOTE: the TRANSFER_REQUIRES_ADMIN switch (who may take stock from another
 // client / record repayments) now lives in supply.owed.jsx, shared with Store.
 
-// ══════════════════════════════════════════════════════════════════════════════
-// BACKEND GUIDE — TAKING STOCK FROM ANOTHER CLIENT  ("owed" ledger)
-// ══════════════════════════════════════════════════════════════════════════════
-// Scenario: stock is held in the store for Client A. You supply it to Client B
-// instead. A's stock is gone, so A must be replaced later → "we owe A".
-//
-// Design: an APPEND-ONLY LEDGER. Never keep a bare number you edit in place —
-// every change is a row, and "owed" is calculated by adding the rows up. That
-// gives you history (who/when/why) and makes mistakes reversible.
-//
-// ── 1. NEW COLLECTION / TABLE: supplyLedger ──────────────────────────────────
-//   {
-//     _id,
-//     client:        ref Client   // the client who is OWED (the one taken FROM)
-//     partNumber:    String       // trim + uppercase before saving, so
-//                                 // "pr-1001 " and "PR-1001" are the same part
-//     goodsSupplied: String       // description, for display
-//     qtyChange:     Number       // NEGATIVE = taken (we owe more)
-//                                 // POSITIVE = repaid / reversed (we owe less)
-//     type:          "borrowed_out" | "settled" | "reversed"
-//     relatedSupply: ref Supply   // the supply entry that caused it (if any)
-//     note:          String       // reason (required for borrowed_out)
-//     createdBy:     ref User     // from the TOKEN, never from the request body
-//     createdAt:     Date
-//   }
-//   Index:  { client: 1, partNumber: 1 }  and  { relatedSupply: 1 }
-//   NEVER update or delete ledger rows. Corrections = a new row.
-//
-// ── 2. ADD TO THE EXISTING Supply model ──────────────────────────────────────
-//   takenFrom:    ref Client (optional)   // set only when stock came from another client
-//   transferNote: String     (optional)
-//
-// ── 3. CHANGE  POST /supply  (multipart, currently multer) ───────────────────
-//   New optional text fields in the form data:  takenFromClientId, transferNote.
-//   If takenFromClientId is present:
-//     a) PERMISSION: only administrator / superadmin (mirror
-//        TRANSFER_REQUIRES_ADMIN in supply.owed.jsx). Otherwise 403 { message }.
-//     b) VALIDATE: client exists; it is NOT the same as clientId (the client
-//        receiving it); transferNote is non-empty (max ~300 chars).
-//     c) In ONE database transaction:
-//          i.  insert the Supply row (with takenFrom + transferNote)
-//          ii. insert a ledger row:
-//              { client: takenFromClientId, partNumber, goodsSupplied,
-//                qtyChange: -quantity, type: "borrowed_out",
-//                relatedSupply: supply._id, note: transferNote,
-//                createdBy: req.user._id }
-//        (MongoDB transactions need a replica set. If you can't use one, insert
-//         the ledger row first, then the supply, and delete the ledger row if
-//         the supply insert fails.)
-//   If takenFromClientId is absent, behave exactly as today.
-//   The response row must now include  takenFrom  populated as
-//   { _id, id, companyName } (or null) — the table shows it in a column.
-//   Likewise GET /supply must populate takenFrom on every row.
-//
-// ── 4. NEW ROUTE:  GET /supply/owed ──────────────────────────────────────────
-//   Returns what is currently owed, aggregated from the ledger. Users with the
-//   "supply" OR "store" permission may read it (the Store page shows it too).
-//   Response: array of
-//     { client: { _id, id, companyName }, partNumber, goodsSupplied,
-//       owed: Number /* positive */, lastTakenAt: Date }
-//   Only include groups whose total is below zero. (A total at or above zero
-//   means nothing is owed. It can go positive if a supply entry is deleted
-//   AFTER part of it was repaid — i.e. the client was over-repaid. Just hide
-//   those; don't show a negative "owed".) Mongoose pipeline:
-//
-//     SupplyLedger.aggregate([
-//       { $group: {
-//           _id:   { client: "$client", partNumber: "$partNumber" },
-//           total: { $sum: "$qtyChange" },
-//           goodsSupplied: { $last: "$goodsSupplied" },
-//           lastTakenAt: { $max: { $cond: [{ $eq: ["$type", "borrowed_out"] }, "$createdAt", null] } },
-//       }},
-//       { $match: { total: { $lt: 0 } } },
-//       { $project: { client: "$_id.client", partNumber: "$_id.partNumber",
-//                     goodsSupplied: 1, lastTakenAt: 1, owed: { $multiply: ["$total", -1] } } },
-//     ])
-//     // then populate client { companyName } before responding
-//
-// ── 5. NEW ROUTE:  POST /supply/owed/repay ───────────────────────────────────
-//   Body: { clientId, partNumber, quantity, note }
-//   - Same permission rule as step 3a.
-//   - Recalculate the current owed for (clientId, partNumber) INSIDE the
-//     transaction and reject (400) if quantity <= 0 or quantity > owed, so two
-//     people repaying at once can't overpay.
-//   - Insert a ledger row: { qtyChange: +quantity, type: "settled", note,
-//     createdBy: req.user._id }. Respond 201 { message }.
-//
-// ── 6. WHEN A SUPPLY ENTRY IS DELETED (DELETE /supply/:id and /bulk-delete) ──
-//   If the supply had takenFrom set, ALSO insert a compensating ledger row for
-//   each linked borrowed_out row:  { qtyChange: +(that row's absolute qty),
-//   type: "reversed", relatedSupply: id, note: "Supply entry deleted" }.
-//   Do it in the same transaction as the delete. Do NOT delete the original
-//   ledger rows — the history stays intact and the net owed goes back to
-//   what it was.
-//
-// ── 7. EXCEL / BULK IMPORT HAS MOVED TO THE STORE PAGE ──────────────────────
-//   The Supply page no longer imports from Excel (no POST /supply/bulk).
-//   Bulk upload now lives in scenes/store (POST /store/bulk).
-//
-// ── 8. LATER (when the Store tracks stock PER CLIENT) ────────────────────────
-//   Today the Store has one quantity per part with no client, so every take is
-//   treated as owed until replaced. Once the Store knows which client a unit
-//   belongs to:
-//     - when taking from A, first use A's held stock and only the SHORTFALL
-//       becomes a borrowed_out ledger row;
-//     - when stock for A is restocked (POST /store or PATCH /store/:id/quantity
-//       with clientId = A), auto-settle: compute A's owed for that part and
-//       insert a "settled" row for min(owed, restocked quantity).
-//   Keep the Store's physical quantity clamped at 0 (it can't be negative).
-//   Only the owed figure is a claim, and it comes from this ledger.
-// ══════════════════════════════════════════════════════════════════════════════
-
-// ── auth headers ──────────────────────────────────────────────────────────────
-// IMPORTANT: never include Content-Type when sending FormData — the browser
-// must set the multipart boundary itself or multer will reject the request.
-const authBearer = () => ({
-  Authorization: `Bearer ${localStorage.getItem("token")}`,
-});
-
-const authJson = () => ({
-  "Content-Type": "application/json",
-  Authorization: `Bearer ${localStorage.getItem("token")}`,
-});
-
-// ── safeJson ──────────────────────────────────────────────────────────────────
-// Safely parses a fetch Response as JSON.  If the server returns HTML (e.g. a
-// crash page, a 502 from a proxy, or multer not yet installed) `.json()` would
-// normally throw "JSON.parse: unexpected character at line 1 column 1".
-// This helper swallows that and returns a plain object instead so callers can
-// always do `data.message` without crashing.
-const safeJson = async (res) => {
-  const text = await res.text();
-  try {
-    return JSON.parse(text);
-  } catch {
-    // Server returned non-JSON (HTML error page, plain-text, etc.)
-    // Surface the raw text in development so it's easy to diagnose.
-    console.error("[supply] Non-JSON response from server:", text.slice(0, 300));
-    return { message: "Server returned an unexpected response. Check the backend console." };
-  }
-};
+// Store/Supply integration: stock issues select a system serial and debit the
+// selected StoreAllocation in the same atomic workflow that writes the Supply
+// record and, for cross-client borrowing, one SupplyLedger obligation. Stock
+// returns/reversals are intentionally not inferred; they need an explicit rule.
 
 // ── export helpers ────────────────────────────────────────────────────────────
 
 export const exportCSV = (rows) => {
   const headers = [
-    "ID", "Goods Supplied", "Serial Number", "Part Number", "Qty",
+    "ID", "Goods Supplied", "System Serial", "Qty",
     "Client", "Supply Date", "Taken From", "Transfer Note", "Logged By", "Attachments",
   ];
   const data = rows.map((r) => [
     displayId(r),
     r.goodsSupplied,
     r.serialNumber ?? "",
-    r.partNumber,
     r.quantity,
     r.client?.companyName ?? "",
     r.supplyDate,
@@ -225,12 +87,11 @@ export const fileIcon = (filename) => {
 const EMPTY_FORM = {
   goodsSupplied: "",
   serialNumber: "", // must match a part in the Store; stock is deducted from it
-  partNumber: "",
   quantity: "",
   supplyDate: "",
   clientId: "",
-  takenFromClientId: "", // optional: stock was taken from THIS client's holding
-  transferNote: "",      // required when takenFromClientId is set
+  sourceOwnerId: "", // blank means General Stock; otherwise use this client's allocation
+  transferNote: "",  // required when the source owner differs from the receiving client
 };
 
 // ── main hook ─────────────────────────────────────────────────────────────────
@@ -242,7 +103,7 @@ export const useSupply = () => {
   const canDelete    = isSuperAdmin();
   const canExport    = isAdminOrSuper();
   const canDownload  = isAdminOrSuper(); // download attachments
-  // Taking stock from another client / repaying what is owed
+  // Cross-client borrowing and repayment are administrator-controlled.
   const canTransfer  = canRecordTransfers();
 
   // ── core data ───────────────────────────────────────────────────────────────
@@ -421,7 +282,7 @@ export const useSupply = () => {
       const matchSearch =
         !q ||
         r.goodsSupplied?.toLowerCase().includes(q) ||
-        r.partNumber?.toLowerCase().includes(q) ||
+        r.storeItem?.stockCode?.toLowerCase().includes(q) ||
         r.serialNumber?.toLowerCase().includes(q) ||
         r.client?.companyName?.toLowerCase().includes(q) ||
         (r.user ? `${r.user.firstName} ${r.user.surname}` : "").toLowerCase().includes(q);
@@ -438,12 +299,13 @@ export const useSupply = () => {
     const { name, value } = e.target;
     setForm((prev) => {
       const next = { ...prev, [name]: value };
-      // The client receiving the goods can't also be the one taken from
-      if (name === "clientId" && String(value) === String(prev.takenFromClientId)) {
-        next.takenFromClientId = "";
+      // Changing the receiving client clears the old source choice to avoid
+      // silently turning a same-client issue into a cross-client borrowing.
+      if (name === "clientId" && String(value) !== String(prev.clientId)) {
+        next.sourceOwnerId = "";
         next.transferNote = "";
       }
-      if (name === "takenFromClientId" && !value) next.transferNote = "";
+      if (name === "sourceOwnerId" && (!value || String(value) === String(prev.clientId))) next.transferNote = "";
       return next;
     });
   };
@@ -471,20 +333,19 @@ export const useSupply = () => {
       return;
     }
 
-    const { goodsSupplied, serialNumber, partNumber, quantity, supplyDate, clientId, takenFromClientId, transferNote } = form;
+    const { goodsSupplied, serialNumber, quantity, supplyDate, clientId, sourceOwnerId, transferNote } = form;
+    const isCrossClientBorrow = Boolean(sourceOwnerId && String(sourceOwnerId) !== String(clientId));
     if (!goodsSupplied.trim()) { setFormError("Goods Supplied is required."); return; }
     if (!serialNumber.trim())  { setFormError("Serial Number is required.");  return; }
-    if (!partNumber.trim())    { setFormError("Part Number is required.");    return; }
     if (!quantity || Number(quantity) <= 0) { setFormError("Enter a valid quantity."); return; }
     if (!supplyDate)           { setFormError("Supply Date is required.");    return; }
     if (!clientId)             { setFormError("Please select a client.");     return; }
 
-    if (takenFromClientId) {
+    if (isCrossClientBorrow) {
       if (!canTransfer) {
-        showErrorDialog("Access Denied", "Only administrators and superadmins can take stock from another client.");
+        showErrorDialog("Access Denied", "Only administrators and superadmins can issue stock from another client's allocation.");
         return;
       }
-      if (String(takenFromClientId) === String(clientId)) { setFormError("\"Taken from\" must be a different client."); return; }
       if (!transferNote.trim()) { setFormError("Add a note explaining why stock was taken from another client."); return; }
     }
 
@@ -493,13 +354,17 @@ export const useSupply = () => {
       const fd = new FormData();
       fd.append("goodsSupplied", goodsSupplied);
       fd.append("serialNumber",  serialNumber.trim());
-      fd.append("partNumber",    partNumber);
       fd.append("quantity",      quantity);
       fd.append("supplyDate",    supplyDate);
       fd.append("clientId",      clientId);
-      if (takenFromClientId) {
-        fd.append("takenFromClientId", takenFromClientId);
-        fd.append("transferNote",      transferNote.trim());
+      if (isCrossClientBorrow) {
+        // This selects the source client allocation and creates one owed-ledger
+        // entry in the existing shared Supply workflow.
+        fd.append("takenFromClientId", sourceOwnerId);
+        fd.append("transferNote", transferNote.trim());
+      } else if (sourceOwnerId) {
+        // A client can receive goods from its own holding without creating debt.
+        fd.append("sourceOwnerId", sourceOwnerId);
       }
       // Append each File object under the key "files" — multer's
       // upload.array("files") picks them all up on the server side.
@@ -514,7 +379,7 @@ export const useSupply = () => {
       if (!res.ok) throw new Error(data.message || "Failed to add supply log.");
 
       setRows((prev) => [data, ...prev]);
-      if (takenFromClientId) fetchOwed(); // a new "owed" record was created server-side
+      if (isCrossClientBorrow) fetchOwed(); // a new "owed" record was created server-side
       notifySupplyChanged();
       resetForm();
       setFormOpen(false);
@@ -600,7 +465,7 @@ export const useSupply = () => {
   };
 
   // ── repaying what is owed ─────────────────────────────────────────────────
-  // POST /supply/owed/repay { clientId, partNumber, quantity, note } (guide step 5)
+  // POST /supply/owed/repay { clientId, serialNumber, quantity, note }
   const openRepay = (item) => {
     if (!canTransfer) {
       showErrorDialog("Access Denied", "Only administrators and superadmins can record repayments.");
@@ -628,7 +493,7 @@ export const useSupply = () => {
       const clientId = item.client?.id ?? item.client?._id;
       await repayOwed({
         clientId,
-        partNumber: item.partNumber,
+        serialNumber: item.serialNumber,
         goodsSupplied: item.goodsSupplied,
         quantity: qty,
         note: note.trim(),
@@ -748,4 +613,4 @@ export const useSupply = () => {
     canExport,
     canDownload,
   };
-};
+};

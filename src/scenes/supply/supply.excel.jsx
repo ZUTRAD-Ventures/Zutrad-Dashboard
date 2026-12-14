@@ -15,7 +15,7 @@ export const ACCEPTED_EXT = [".xlsx", ".xls", ".csv"];
 // spaces, dots, underscores and punctuation ("Part No." == "part_no").
 const HEADER_ALIASES = {
   goodsSupplied: ["goodssupplied", "goods", "item", "items", "description", "product", "goodsdescription"],
-  partNumber:    ["partnumber", "partno", "partnum", "part", "pn", "partcode", "sku"],
+  serialNumber:  ["systemserial", "serialnumber", "serialno", "serial", "partnumber", "partno", "partnum", "part", "pn", "partcode", "sku"],
   quantity:      ["quantity", "qty", "units", "amount", "qtysupplied"],
   client:        ["client", "clientname", "company", "companyname", "customer"],
   supplyDate:    ["supplydate", "date", "datesupplied", "supplieddate", "deliverydate"],
@@ -26,11 +26,11 @@ const HEADER_ALIASES = {
 };
 
 // Columns that must exist. The others above are optional.
-const REQUIRED_FIELDS = ["goodsSupplied", "partNumber", "quantity", "client", "supplyDate"];
+const REQUIRED_FIELDS = ["goodsSupplied", "serialNumber", "quantity", "client", "supplyDate"];
 
 export const FIELD_LABELS = {
   goodsSupplied: "Goods Supplied",
-  partNumber: "Part Number",
+  serialNumber: "System Serial",
   quantity: "Quantity",
   client: "Client",
   supplyDate: "Supply Date",
@@ -150,7 +150,7 @@ export const parseSupplyFile = async (file, clients, existing = [], opts = {}) =
   }
   if (headerIdx === -1) {
     throw new Error(
-      "Could not find the header row. The first row should contain: Goods Supplied, Part Number, Quantity, Client, Supply Date. Use the template if unsure."
+      "Could not find the header row. The first row should contain: Goods Supplied, System Serial, Quantity, Client, Supply Date. Use the template if unsure."
     );
   }
 
@@ -168,7 +168,7 @@ export const parseSupplyFile = async (file, clients, existing = [], opts = {}) =
     existing.map((r) =>
       keyOf(
         r.goodsSupplied,
-        r.partNumber,
+        r.serialNumber ?? r.partNumber,
         Number(r.quantity),
         String(r.client?.id ?? r.client?._id ?? ""),
         String(r.supplyDate || "").slice(0, 10),
@@ -183,14 +183,14 @@ export const parseSupplyFile = async (file, clients, existing = [], opts = {}) =
     const errors = [];
 
     const goodsSupplied = text(get("goodsSupplied"));
-    const partNumber = text(get("partNumber"));
+    const serialNumber = text(get("serialNumber"));
     const quantity = parseQuantity(get("quantity"));
     const supplyDate = normalizeDate(get("supplyDate"));
     const clientName = text(get("client"));
     const client = clientByName.get(norm(clientName));
 
     if (!goodsSupplied) errors.push("Goods Supplied is empty");
-    if (!partNumber) errors.push("Part Number is empty");
+    if (!serialNumber) errors.push("System Serial is empty");
     if (quantity === null) errors.push("Quantity must be a number above 0");
     if (!supplyDate) errors.push(text(get("supplyDate")) ? "Date not recognised (use DD/MM/YYYY)" : "Supply Date is empty");
     if (!clientName) errors.push("Client is empty");
@@ -208,7 +208,7 @@ export const parseSupplyFile = async (file, clients, existing = [], opts = {}) =
 
     let duplicate = false;
     if (!errors.length) {
-      const k = keyOf(goodsSupplied, partNumber, quantity, String(client.id), supplyDate, String(takenFrom?.id ?? ""));
+      const k = keyOf(goodsSupplied, serialNumber, quantity, String(client.id), supplyDate, String(takenFrom?.id ?? ""));
       duplicate = existingKeys.has(k) || seenInFile.has(k);
       seenInFile.add(k);
     }
@@ -216,7 +216,7 @@ export const parseSupplyFile = async (file, clients, existing = [], opts = {}) =
     return {
       rowNum: headerIdx + 2 + i, // spreadsheet row number as the user sees it
       data: {
-        goodsSupplied, partNumber, quantity, supplyDate,
+        goodsSupplied, serialNumber, quantity, supplyDate,
         clientId: client?.id, clientName: client?.companyName ?? clientName,
         takenFromId: takenFrom?.id, takenFromName: takenFrom?.companyName ?? takenFromName,
         transferNote,
@@ -234,14 +234,14 @@ export const downloadSupplyTemplate = async (clients) => {
   const XLSX = await import("xlsx");
   const sample = clients[0]?.companyName ?? "Client Name";
   const ws = XLSX.utils.aoa_to_sheet([
-    ["Goods Supplied", "Part Number", "Quantity", "Client", "Supply Date", "Taken From", "Transfer Note"],
-    ["Printer ribbon", "PR-1001", 12, sample, "15/03/2026", "", ""],
+    ["Goods Supplied", "System Serial", "Quantity", "Client", "Supply Date", "Taken From", "Transfer Note"],
+    ["Printer ribbon", "SS-1001", 12, sample, "15/03/2026", "", ""],
   ]);
   ws["!cols"] = [{ wch: 28 }, { wch: 16 }, { wch: 10 }, { wch: 28 }, { wch: 14 }, { wch: 28 }, { wch: 36 }];
 
   const help = XLSX.utils.aoa_to_sheet([
     ["How to fill in the Supply sheet"],
-    ["Required: Goods Supplied, Part Number, Quantity, Client, Supply Date (DD/MM/YYYY)."],
+    ["Required: Goods Supplied, System Serial, Quantity, Client, Supply Date (DD/MM/YYYY)."],
     ["Optional: Taken From = the client whose stock you took this from. Leave blank for normal supply."],
     ["When Taken From is filled in, that client is recorded as OWED the quantity until it is replaced."],
     ["Optional: Transfer Note = why (e.g. urgent job). Defaults to 'Imported from Excel'."],
