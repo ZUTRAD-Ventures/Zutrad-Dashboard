@@ -105,6 +105,7 @@ const TYPE_TO_SETTING = {
 export const applyNotificationSettings = (notifications, settings) => {
   if (!settings) return notifications;
   return notifications.filter((n) => {
+    if (n.event === "machine_part_borrowed") return true; // Required operational owner notice (FSR-SUP-047).
     const settingKey = TYPE_TO_SETTING[n.type];
     if (!settingKey) return true; // not gated by any toggle
     return settings[settingKey] !== false;
@@ -210,6 +211,27 @@ const buildSupplyNotifications = (notifications, supplies = [], dateFormat) => {
 // allocation crosses its (configurable, per item type) threshold, once per crossing, and arrive
 // with the other stored notifications below (FSR-STO-015, 016, 072, 073). The old client-side
 // rule used a fixed threshold of 2 for every item and repeated every day.
+const buildLowStockNotification = (notifications, storeItems = [], stored = []) => {
+  const reported=new Set(stored.filter(n=>n.event==="store_low_stock").map(n=>String(n.allocationId)));
+  const lowStockItems = storeItems.filter((item) => item.quantity <= (item.lowStockThreshold??2) && !reported.has(String(item._id??item.id)));
+  if (lowStockItems.length > 0) {
+    const itemList = lowStockItems.slice(0, 3).map((i) => `${i.machinePart}`).join(", ");
+    const more = lowStockItems.length > 3 ? ` and ${lowStockItems.length - 3} more` : "";
+    // One alert per day rather than per-item — stable within a day so
+    // dismissing/reading it sticks, but naturally resurfaces the next day
+    // if stock is still low.
+    const todayKey = new Date().toISOString().slice(0, 10);
+    notifications.push({
+      id: `alert-lowstock-${todayKey}`,
+      type: "alert",
+      title: "Low Stock Alert",
+      message: `${lowStockItems.length} item(s) at critical stock level: ${itemList}${more}`,
+      time: "today",
+      read: false,
+      createdAt: new Date().toISOString(),
+    });
+  }
+};
 
 // Schedule notifications are stored on the server (one row per person per event),
 // so they come straight from GET /schedules/notifications. `link` opens the task;
@@ -226,6 +248,8 @@ const buildScheduleNotifications = (notifications, rows = [], dateFormat) => {
       id: `${SCHEDULE_ID_PREFIX}${n._id}`,
       // Store low-stock alerts keep the "alert" look and obey the person's low-stock toggle.
       type: n.type === "store" ? "alert" : "schedule",
+      type: n.event === "store_low_stock" ? "alert" : n.type === "supply" || n.event === "machine_part_borrowed" ? "supply" : "schedule",
+      event: n.event,
       title: n.title,
       message: n.message,
       link: n.restricted ? "" : n.link || "",
@@ -257,6 +281,7 @@ export const generateNotifications = ({ reports = [], maintenances = [], supplie
   buildReportNotifications(notifications, reports, dateFormat);
   buildMaintenanceNotifications(notifications, maintenances, dateFormat);
   buildSupplyNotifications(notifications, supplies, dateFormat);
+  buildLowStockNotification(notifications, storeItems, scheduleNotifs);
   buildSignupNotifications(notifications, signups, dateFormat);
   buildScheduleNotifications(notifications, scheduleNotifs, dateFormat);
 

@@ -8,7 +8,7 @@ import { chipPairs } from "./schedule.a11y";
 const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
 /* =========================================================================
-   ██████  BACKEND INTEGRATION GUIDE — SCHEDULE PAGE  ██████
+   ██████  BACKEND INTEGRATION GUIDE, SCHEDULE PAGE  ██████
 
    STATUS: CONNECTED TO THE BACKEND (routes/schedule.js, models/Schedule.js).
    NOTE: this guide is the ORIGINAL contract. Where it conflicts with the
@@ -26,7 +26,7 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
    transition with actors, times and reasons.
 
    ─────────────────────────────────────────────────────────────────────────
-   1. DATABASE — new collection/table: `schedules`
+   1. DATABASE, new collection/table: `schedules`
       (Mongo/Mongoose style, matching the existing `reports` model)
 
         title        String,   required, trimmed, 3–120 chars
@@ -49,9 +49,9 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
       no DELETE or edit endpoint: completed/archived rows are the audit trail.
 
    ─────────────────────────────────────────────────────────────────────────
-   2. ENDPOINTS — all require a valid JWT (same auth middleware as /reports)
+   2. ENDPOINTS, all require a valid JWT (same auth middleware as /reports)
       and an ADMIN-ONLY role guard (role === "administrator" || "superadmin").
-      Return 403 for every other role. Hiding UI is not enough — the guard
+      Return 403 for every other role. Hiding UI is not enough, the guard
       must live in the route middleware, e.g. router.use(auth, requireAdmin).
 
       GET   /schedules
@@ -80,7 +80,7 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
             No body needed.
             - Validate :id is a valid ObjectId; 404 if not found.
             - 409 if already completed (do not overwrite the original
-              completedAt/completedBy — that would corrupt the audit trail).
+              completedAt/completedBy, that would corrupt the audit trail).
             - Do it atomically so two admins cannot both "win":
                 findOneAndUpdate(
                   { _id, status: "pending" },
@@ -90,7 +90,7 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
             - Respond 200 with the populated schedule document.
             - Note: there is deliberately no "un-complete" endpoint.
 
-      GET   /auth/users  (ALREADY EXISTS — used by All Users page)
+      GET   /auth/users  (ALREADY EXISTS, used by All Users page)
             Used here to fill the "Assigned to" dropdown. Confirm that
             administrators (not only superadmins) are allowed to call it. If
             the endpoint is later restricted, add a lighter
@@ -99,7 +99,7 @@ const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
    ─────────────────────────────────────────────────────────────────────────
    3. SECURITY / VALIDATION CHECKLIST
-      - Role guard on every /schedules route (403 otherwise) — non-admins
+      - Role guard on every /schedules route (403 otherwise), non-admins
         must not be able to read, create, or complete schedules.
       - Take identity (createdBy / completedBy) from the verified JWT only.
       - Whitelist body fields; reject unknown fields.
@@ -188,7 +188,7 @@ const authHeaders = () => ({
 const normalizeSchedule = (s) => ({ ...s, id: s._id ?? s.id });
 const normalizeUser = (u) => ({ ...u, id: u._id ?? u.id });
 
-export const fullName = (u) => (u ? `${u.firstName ?? ""} ${u.surname ?? ""}`.trim() || "—" : "—");
+export const fullName = (u) => (u ? `${u.firstName ?? ""} ${u.surname ?? ""}`.trim() || "-" : "-");
 
 // Due dates are stored as noon-UTC of the chosen calendar day, so the day reads
 // the same everywhere. We read the due date's day in UTC and compare it with
@@ -223,7 +223,7 @@ export const daysUntilRemoval = (s, now = new Date()) => {
   return Math.max(0, Math.ceil((r.getTime() - now.getTime()) / DAY_MS));
 };
 
-// Defence-in-depth only — the BACKEND must already exclude these rows.
+// Defence-in-depth only, the BACKEND must already exclude these rows.
 // Pending always shown; completed shown until completedAt + 21 days.
 export const isVisible = (s, now = new Date()) => {
   if (s.archivedAt) return false; // FSR-SCH-018: archived tasks never appear in the list or counts
@@ -291,7 +291,7 @@ const sortSchedules = (list) => [...list].sort(compareSchedules);
 export const assigneeIdOf = (s) => String(s.assignedTo?._id ?? s.assignedTo?.id ?? s.assignedTo ?? "");
 
 /* =========================================================================
-   API LAYER — real calls documented in the guide above.
+   API LAYER, real calls documented in the guide above.
    ========================================================================= */
 
 // NFSR-SCH-004: a change is reported as saved or failed. The server answers a
@@ -332,7 +332,7 @@ const apiFetch = async (path, options = {}) => {
 
 const api = {
   list() {
-    return apiFetch("/schedules"); // GET /schedules — see guide §2
+    return apiFetch("/schedules"); // GET /schedules, see guide §2
   },
   assignees() {
     return apiFetch("/schedules/assignees"); // approved + active people only (FSR-SCH-003)
@@ -341,7 +341,7 @@ const api = {
     return apiFetch("/schedules/config"); // business timezone + today (FSR-SCH-004)
   },
   create(payload) {
-    // POST /schedules { title, description, assignedTo, dueDate } — guide §2
+    // POST /schedules { title, description, assignedTo, dueDate }, guide §2
     return apiFetch("/schedules", { method: "POST", body: JSON.stringify(payload) });
   },
   bulkCreate(items, flags = {}) {
@@ -865,7 +865,7 @@ export const useSchedulePage = () => {
     }
   };
 
-  // ── business calendar settings (FSR-SCH-031) — Super Admins only ───────────
+  // ── business calendar settings (FSR-SCH-031), Super Admins only ───────────
   const EMPTY_CAL = { timezone: "Africa/Lagos", workingDays: [1, 2, 3, 4, 5], workdayStart: "09:00", workdayEnd: "17:00", reminderLeadMinutes: 30, holidays: [] };
   const [calOpen, setCalOpen] = useState(false);
   const [calForm, setCalForm] = useState(EMPTY_CAL);

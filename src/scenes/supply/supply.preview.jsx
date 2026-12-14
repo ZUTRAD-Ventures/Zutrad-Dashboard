@@ -30,7 +30,7 @@ export const isSupplyPreview =
 const b64url = (obj) =>
   btoa(JSON.stringify(obj)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-// Writes the fake superadmin session. No guard here — callers (the supply and
+// Writes the fake superadmin session. No guard here, callers (the supply and
 // store previews) only call it when their own flag is on.
 export const seedFakePreviewSession = () => {
   try {
@@ -47,7 +47,7 @@ export const seedFakePreviewSession = () => {
       })
     );
   } catch {
-    /* storage unavailable — nothing to seed */
+    /* storage unavailable, nothing to seed */
   }
 };
 

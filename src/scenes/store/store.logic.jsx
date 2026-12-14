@@ -5,6 +5,10 @@ import { notifyStoreChanged } from "../../utils/eventbus";
 import { fetchOwedList, repayOwed, owedByPart, partKey, canRecordTransfers } from "../supply/supply.owed";
 import { API_BASE, api, downloadFile, fetchCategories, fetchSettings, qs } from "./storeApi";
 import { emptyLine, MAX_LINES } from "./ConsumableLines";
+import { parseStoreFile, downloadStoreTemplate } from "./store.excel";
+import { fetchOwedList, owedByPart, partKey, canRecordTransfers } from "../supply/supply.owed";
+
+const API_BASE = process.env.REACT_APP_API_BASE || "http://localhost:5000";
 
 const authHeaders = () => ({
   "Content-Type": "application/json",
@@ -74,6 +78,11 @@ export const useStorePage = () => {
   const [clients, setClients] = useState([]);
   const [settleDialog, setSettleDialog] = useState({ open: false, partNumber: "", description: "", restocked: null, options: [], error: "" });
   const [settling, setSettling] = useState(false);
+  // settleDialog.options: [{ clientId, companyName, owed, quantity (string) }]
+  const [settleDialog, setSettleDialog] = useState({
+    open: false, partNumber: "", description: "", restocked: null, options: [], error: "",
+  });
+  const [settling] = useState(false);
   const canSettle = canRecordTransfers();
   const [submitting, setSubmitting] = useState(false);
   const [savingMetadata, setSavingMetadata] = useState(false);
@@ -88,6 +97,20 @@ export const useStorePage = () => {
   const [detailsId, setDetailsId] = useState("");
   const flash = (msg, ms = 3500) => { setSuccessMsg(msg); setTimeout(() => setSuccessMsg(""), ms); };
 
+  const [form, setForm] = useState({
+    itemType: "part",
+    serialNumber: "",
+    partNumber: "",
+    machinePart: "",
+    machine: MACHINE_TYPES[0],
+    quantity: "",
+    clientId: "", // optional: the client this part belongs to
+  });
+
+  // ---- error / access-denied dialog ------------------------------------------
+  // Mirrors the pattern used on the Client Machines page: forms/buttons stay
+  // visible to everyone, but opening/submitting them when unauthorized pops
+  // this dialog instead of silently hiding the control.
   const [errorDialog, setErrorDialog] = useState({ open: false, title: "", message: "" });
   const closeErrorDialog = () => setErrorDialog({ open: false, title: "", message: "" });
   const showErrorDialog = (title, message) => setErrorDialog({ open: true, title, message });
@@ -213,6 +236,57 @@ export const useStorePage = () => {
       const drift = previewed && issued && previewed !== issued ? ` The previewed serial ${previewed} had already been issued to someone else.` : "";
       flash(`${data.consumables?.length ? `Part and ${data.consumables.length} consumable line(s) registered.` : "Stock item added to inventory."} Serial issued: ${issued}.${drift}`, 8000);
     } catch (err) { setFormErrorOrAlert(err.message); } finally { setSubmitting(false); }
+
+    const { itemType, serialNumber, partNumber, machinePart, machine, quantity } = form;
+    const needsPartNumber = itemType !== "consumable";
+    if (!serialNumber || (needsPartNumber && !partNumber) || !machinePart || !machine || quantity === "") {
+      setFormErrorOrAlert("All fields are required.");
+      return;
+    }
+    const qtyNum = Number(quantity);
+    if (Number.isNaN(qtyNum) || qtyNum < 0) {
+      setFormErrorOrAlert("Quantity must be a number that is 0 or greater.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/store`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          itemType,
+          serialNumber,
+          partNumber: needsPartNumber ? partNumber : "",
+          machinePart,
+          machine,
+          quantity: qtyNum,
+          clientId: form.clientId || undefined,
+        }),
+      });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.message || "Failed to add part.");
+
+      setItems((prev) => [data, ...prev]);
+      notifyStoreChanged();
+      if (qtyNum > 0) offerSettle(data.serialNumber, data.machinePart, qtyNum);
+      setForm({
+        itemType,
+        serialNumber: "",
+        partNumber: "",
+        machinePart: "",
+        machine: MACHINE_TYPES[activeTab] ?? MACHINE_TYPES[0],
+        quantity: "",
+        clientId: "",
+      });
+      setFormOpen(false);
+      setSuccessMsg("Part added to inventory.");
+      setTimeout(() => setSuccessMsg(""), 3000);
+    } catch (err) {
+      setFormErrorOrAlert(err.message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const addLine = () => setConsumableLines((l) => (l.length < MAX_LINES ? [...l, emptyLine()] : l));
@@ -240,6 +314,21 @@ export const useStorePage = () => {
       await reloadItems(); notifyStoreChanged(); setMetadataDialog(EMPTY_META);
       flash("Stock item details updated. The change was added to item history.");
     } catch (err) { alert(err.message); } finally { setSavingMetadata(false); }
+      const res = await fetch(`${API_BASE}/store/${id}/quantity`, {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ delta }),
+      });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.message || "Failed to update quantity.");
+      setItems((prev) => prev.map((item) => (item._id === id ? data : item)));
+      notifyStoreChanged();
+      // Stock went UP for a part we owe clients → ask if it's the replacement
+      if (delta > 0) offerSettle(data.serialNumber, data.machinePart, delta);
+    } catch (err) {
+      setItems(prevItems); // rollback
+      alert(err.message);
+    }
   };
 
   // ---- delete --------------------------------------------------------------------
@@ -271,7 +360,7 @@ export const useStorePage = () => {
     const options = group.entries.map((e) => {
       const q = Math.min(e.owed, left);
       left -= q;
-      return { clientId: e.clientId, companyName: e.companyName, goodsSupplied: e.goodsSupplied, partNumber: e.partNumber, owed: e.owed, quantity: String(q) };
+      return { clientId: e.clientId, companyName: e.companyName, goodsSupplied: e.goodsSupplied, serialNumber: e.serialNumber, owed: e.owed, quantity: String(q) };
     });
     setSettleDialog({ open: true, partNumber: partKey(serialNumber), description, restocked, options, error: "" });
   };
@@ -312,28 +401,12 @@ export const useStorePage = () => {
       return;
     }
 
-    setSettling(true);
-    try {
-      for (const o of picks) {
-        await repayOwed({
-          clientId: o.clientId,
-          partNumber: o.partNumber,
-          goodsSupplied: o.goodsSupplied,
-          quantity: o.qty,
-          note: "Replaced from Store restock",
-        });
-      }
-      await fetchOwed();
-      setSettleDialog({ open: false, partNumber: "", description: "", restocked: null, options: [], error: "" });
-      setSuccessMsg(`Recorded ${total} unit${total !== 1 ? "s" : ""} as replaced.`);
-      setTimeout(() => setSuccessMsg(""), 3000);
-    } catch (err) {
-      // some clients may already have been settled before the error
-      await fetchOwed();
-      setSettleDialog((d) => ({ ...d, error: err.message }));
-    } finally {
-      setSettling(false);
-    }
+    // A repayment now needs a receipt or a stock source and a different Super Admin's
+    // approval (FSR-SUP-011), so it is requested from the Supply page, not settled here.
+    setSettleDialog((d) => ({
+      ...d,
+      error: "Repayments are now requested from the Supply page (Owed to clients > Repay). They need a receipt or a stock source and a different Super Admin's approval.",
+    }));
   };
 
   // ---- rows: the server's page + owed information -------------------------------
@@ -352,12 +425,169 @@ export const useStorePage = () => {
     if (list.total === 0) { alert("There's nothing to export with the current filters."); return; }
     try { await downloadFile(`/store/export${qs({ ...queryParams, sort: sort.field })}`, "store-inventory.csv"); }
     catch (err) { showErrorDialog("Export failed", err.message); }
+  // ---- derived data: summary counts (always across ALL items) ----------------
+  const summary = useMemo(() => {
+    const totalParts = items.length;
+    const totalQuantity = items.reduce((sum, i) => sum + i.quantity, 0);
+    const lowStockCount = items.filter((i) => i.quantity <= (i.lowStockThreshold??LOW_STOCK_THRESHOLD)).length;
+    return { totalParts, totalQuantity, lowStockCount };
+  }, [items]);
+
+  // ---- derived data: filtering by tab + search + low-stock toggle ------------
+  const filtered = useMemo(() => {
+    const q = search.toLowerCase();
+    return items.filter((item) => {
+      const matchesMachine = isAllTab || item.machine === currentMachineType;
+      const matchesSearch =
+        !q ||
+        item.machinePart.toLowerCase().includes(q) ||
+        (item.partNumber ?? "").toLowerCase().includes(q) ||
+        item.serialNumber.toLowerCase().includes(q) ||
+        item.machine.toLowerCase().includes(q) ||
+        (item.client?.companyName ?? "").toLowerCase().includes(q);
+      const matchesLowStock = !lowStockOnly || item.quantity <= (item.lowStockThreshold??LOW_STOCK_THRESHOLD);
+      const matchesOwed = !owedOnly || (owedMap.get(partKey(item.serialNumber))?.total ?? 0) > 0;
+      return matchesMachine && matchesSearch && matchesLowStock && matchesOwed;
+    });
+  }, [items, isAllTab, currentMachineType, search, lowStockOnly, owedOnly, owedMap]);
+
+  // pre-format the date on the row itself, and give DataGrid an `id` field
+  // since Mongo documents use `_id`
+  const rows = useMemo(
+    () =>
+      filtered.map((item) => {
+        const group = owedMap.get(partKey(item.serialNumber));
+        const owedQty = group?.total ?? 0;
+        return {
+          ...item,
+          id: item._id,
+          clientName: item.client?.companyName ?? "", // "" = general stock
+          updatedAtDisplay: formatDate(item.updatedAt),
+          owedQty,                          // units we owe clients for this part
+          owedEntries: group?.entries ?? [], // who we owe, for the tooltip / dialog
+          freeQty: item.quantity - owedQty,  // on hand minus already-promised (can be < 0)
+        };
+      }),
+    [filtered, owedMap]
+  );
+
+  // ---- export ----------------------------------------------------------------
+  const handleExport = () => {
+    if (!canExport) {
+      showErrorDialog(
+        "Access Denied",
+        "Only administrators and superadmins can export data."
+      );
+      return;
+    }
+    if (filtered.length === 0) {
+      alert("There's nothing to export with the current filters.");
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const scope = isAllTab ? "all-machines" : currentMachineType.toLowerCase().replace(/\s+/g, "-");
+    downloadCsv(filtered, `store-inventory-${scope}-${stamp}.csv`);
   };
 
   // ---- import: the dialog owns its own flow (preview -> confirm) -----------------------
   const openImportIfAuthorised = () => {
     if (!canImport) { showErrorDialog("Access Denied", "You need the Store import permission. Ask a Super Admin to grant it."); return; }
     setImportOpen(true);
+    if (!canImport) {
+      showErrorDialog("Access Denied", "Only superadmins can import parts from Excel.");
+      return;
+    }
+    setImportState({ ...EMPTY_IMPORT, open: true });
+  };
+
+  const closeImport = () => {
+    if (importing) return; // don't close mid-upload
+    setImportState(EMPTY_IMPORT);
+    setImportProgress(0);
+  };
+
+  const handleImportFile = async (file) => {
+    if (!file) return;
+    setImportParsing(true);
+    setImportState({ ...EMPTY_IMPORT, open: true, fileName: file.name });
+    try {
+      const { rows: parsed, missingColumns } = await parseStoreFile(file, MACHINE_TYPES, items, {
+        // On a machine tab, a file with no Machine column imports into that machine.
+        defaultMachine: currentMachineType || "",
+        clientNames: clients.map((c) => c.companyName),
+      });
+      setImportState({ open: true, fileName: file.name, rows: parsed, missingColumns, error: "" });
+    } catch (err) {
+      setImportState({ ...EMPTY_IMPORT, open: true, fileName: file.name, error: err.message });
+    } finally {
+      setImportParsing(false);
+    }
+  };
+
+  const importSummary = useMemo(() => {
+    const total = importState.rows.length;
+    const invalid = importState.rows.filter((r) => r.errors.length).length;
+    const duplicates = importState.rows.filter((r) => !r.errors.length && r.duplicate).length;
+    const toImport = importState.rows.filter(
+      (r) => !r.errors.length && !(skipDuplicates && r.duplicate)
+    ).length;
+    return { total, invalid, duplicates, toImport };
+  }, [importState.rows, skipDuplicates]);
+
+  const confirmImport = async () => {
+    if (!canImport) return;
+    const entries = importState.rows
+      .filter((r) => !r.errors.length && !(skipDuplicates && r.duplicate))
+      .map(({ data }) => ({
+        serialNumber: data.serialNumber,
+        itemType: data.itemType,
+        partNumber: data.partNumber,
+        machinePart: data.machinePart,
+        machine: data.machine,
+        quantity: data.quantity,
+        client: data.client || undefined,
+      }));
+    if (entries.length === 0) return;
+
+    setImporting(true);
+    setImportProgress(0);
+    const created = [];
+    try {
+      for (let i = 0; i < entries.length; i += IMPORT_CHUNK) {
+        const chunk = entries.slice(i, i + IMPORT_CHUNK);
+
+        const res = await fetch(`${API_BASE}/store/bulk`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ items: chunk }),
+        });
+        const data = await safeJson(res);
+        if (!res.ok) throw new Error(data.message || "Bulk import failed.");
+        created.push(...(data.created || []));
+        setImportProgress(Math.round(((i + chunk.length) / entries.length) * 100));
+      }
+      setItems((prev) => [...created, ...prev]);
+      notifyStoreChanged();
+      fetchOwed(); // new stock may replace owed stock — refresh the Owed chips
+      setImportState(EMPTY_IMPORT);
+      setSuccessMsg(`${created.length} part${created.length === 1 ? "" : "s"} imported.`);
+      setTimeout(() => setSuccessMsg(""), 3000);
+    } catch (err) {
+      // Earlier chunks may already be saved — show them and say so.
+      if (created.length) {
+        setItems((prev) => [...created, ...prev]);
+        notifyStoreChanged();
+        fetchOwed();
+      }
+      setImportState(EMPTY_IMPORT);
+      showErrorDialog(
+        "Import stopped",
+        `${err.message}${created.length ? ` ${created.length} of ${entries.length} parts were saved before the error. Re-importing the same file will skip those (duplicates are detected).` : " Nothing was saved."}`
+      );
+    } finally {
+      setImporting(false);
+      setImportProgress(0);
+    }
   };
   const closeImport = async (imported) => {
     setImportOpen(false);

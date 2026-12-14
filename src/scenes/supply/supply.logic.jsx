@@ -5,6 +5,8 @@
 
 import { useState, useMemo, useEffect, useRef } from "react";
 import { displayId } from "../../utils/displayId";
+import { getCurrentUser } from "../../utils/auth";
+import { historyRows, exportRecords, toCsv } from "./supply.lines";
 import { hasPermission, isAdminOrSuper, isSuperAdmin } from "../../utils/auth";
 import { notifySupplyChanged } from "../../utils/eventbus";
 import PictureAsPdfOutlinedIcon from "@mui/icons-material/PictureAsPdfOutlined";
@@ -14,6 +16,8 @@ import InsertDriveFileOutlinedIcon from "@mui/icons-material/InsertDriveFileOutl
 import {
   API_BASE, authBearer, authJson, safeJson, canRecordTransfers,
   fetchOwedList, repayOwed,
+  API_BASE, canRecordTransfers,
+  fetchOwedList,
 } from "./supply.owed";
 
 
@@ -71,6 +75,157 @@ export const exportJSON = (rows) => {
   a.click();
   URL.revokeObjectURL(url);
 };
+// ══════════════════════════════════════════════════════════════════════════════
+// BACKEND GUIDE, TAKING STOCK FROM ANOTHER CLIENT  ("owed" ledger)
+// ══════════════════════════════════════════════════════════════════════════════
+// Scenario: stock is held in the store for Client A. You supply it to Client B
+// instead. A's stock is gone, so A must be replaced later → "we owe A".
+//
+// Design: an APPEND-ONLY LEDGER. Never keep a bare number you edit in place -
+// every change is a row, and "owed" is calculated by adding the rows up. That
+// gives you history (who/when/why) and makes mistakes reversible.
+//
+// ── 1. NEW COLLECTION / TABLE: supplyLedger ──────────────────────────────────
+//   {
+//     _id,
+//     client:        ref Client   // the client who is OWED (the one taken FROM)
+//     partNumber:    String       // trim + uppercase before saving, so
+//                                 // "pr-1001 " and "PR-1001" are the same part
+//     goodsSupplied: String       // description, for display
+//     qtyChange:     Number       // NEGATIVE = taken (we owe more)
+//                                 // POSITIVE = repaid / reversed (we owe less)
+//     type:          "borrowed_out" | "settled" | "reversed"
+//     relatedSupply: ref Supply   // the supply entry that caused it (if any)
+//     note:          String       // reason (required for borrowed_out)
+//     createdBy:     ref User     // from the TOKEN, never from the request body
+//     createdAt:     Date
+//   }
+//   Index:  { client: 1, partNumber: 1 }  and  { relatedSupply: 1 }
+//   NEVER update or delete ledger rows. Corrections = a new row.
+//
+// ── 2. ADD TO THE EXISTING Supply model ──────────────────────────────────────
+//   takenFrom:    ref Client (optional)   // set only when stock came from another client
+//   transferNote: String     (optional)
+//
+// ── 3. CHANGE  POST /supply  (multipart, currently multer) ───────────────────
+//   New optional text fields in the form data:  takenFromClientId, transferNote.
+//   If takenFromClientId is present:
+//     a) PERMISSION: only administrator / superadmin (mirror
+//        TRANSFER_REQUIRES_ADMIN in supply.owed.jsx). Otherwise 403 { message }.
+//     b) VALIDATE: client exists; it is NOT the same as clientId (the client
+//        receiving it); transferNote is non-empty (max ~300 chars).
+//     c) In ONE database transaction:
+//          i.  insert the Supply row (with takenFrom + transferNote)
+//          ii. insert a ledger row:
+//              { client: takenFromClientId, partNumber, goodsSupplied,
+//                qtyChange: -quantity, type: "borrowed_out",
+//                relatedSupply: supply._id, note: transferNote,
+//                createdBy: req.user._id }
+//        (MongoDB transactions need a replica set. If you can't use one, insert
+//         the ledger row first, then the supply, and delete the ledger row if
+//         the supply insert fails.)
+//   If takenFromClientId is absent, behave exactly as today.
+//   The response row must now include  takenFrom  populated as
+//   { _id, id, companyName } (or null), the table shows it in a column.
+//   Likewise GET /supply must populate takenFrom on every row.
+//
+// ── 4. NEW ROUTE:  GET /supply/owed ──────────────────────────────────────────
+//   Returns what is currently owed, aggregated from the ledger. Users with the
+//   "supply" OR "store" permission may read it (the Store page shows it too).
+//   Response: array of
+//     { client: { _id, id, companyName }, partNumber, goodsSupplied,
+//       owed: Number /* positive */, lastTakenAt: Date }
+//   Only include groups whose total is below zero. (A total at or above zero
+//   means nothing is owed. It can go positive if a supply entry is deleted
+//   AFTER part of it was repaid, i.e. the client was over-repaid. Just hide
+//   those; don't show a negative "owed".) Mongoose pipeline:
+//
+//     SupplyLedger.aggregate([
+//       { $group: {
+//           _id:   { client: "$client", partNumber: "$partNumber" },
+//           total: { $sum: "$qtyChange" },
+//           goodsSupplied: { $last: "$goodsSupplied" },
+//           lastTakenAt: { $max: { $cond: [{ $eq: ["$type", "borrowed_out"] }, "$createdAt", null] } },
+//       }},
+//       { $match: { total: { $lt: 0 } } },
+//       { $project: { client: "$_id.client", partNumber: "$_id.partNumber",
+//                     goodsSupplied: 1, lastTakenAt: 1, owed: { $multiply: ["$total", -1] } } },
+//     ])
+//     // then populate client { companyName } before responding
+//
+// ── 5. NEW ROUTE:  POST /supply/owed/repay ───────────────────────────────────
+//   Body: { clientId, partNumber, quantity, note }
+//   - Same permission rule as step 3a.
+//   - Recalculate the current owed for (clientId, partNumber) INSIDE the
+//     transaction and reject (400) if quantity <= 0 or quantity > owed, so two
+//     people repaying at once can't overpay.
+//   - Insert a ledger row: { qtyChange: +quantity, type: "settled", note,
+//     createdBy: req.user._id }. Respond 201 { message }.
+//
+// ── 6. WHEN A SUPPLY ENTRY IS DELETED (DELETE /supply/:id and /bulk-delete) ──
+//   If the supply had takenFrom set, ALSO insert a compensating ledger row for
+//   each linked borrowed_out row:  { qtyChange: +(that row's absolute qty),
+//   type: "reversed", relatedSupply: id, note: "Supply entry deleted" }.
+//   Do it in the same transaction as the delete. Do NOT delete the original
+//   ledger rows, the history stays intact and the net owed goes back to
+//   what it was.
+//
+// ── 7. EXCEL / BULK IMPORT HAS MOVED TO THE STORE PAGE ──────────────────────
+//   The Supply page no longer imports from Excel (no POST /supply/bulk).
+//   Bulk upload now lives in scenes/store (POST /store/bulk).
+//
+// ── 8. LATER (when the Store tracks stock PER CLIENT) ────────────────────────
+//   Today the Store has one quantity per part with no client, so every take is
+//   treated as owed until replaced. Once the Store knows which client a unit
+//   belongs to:
+//     - when taking from A, first use A's held stock and only the SHORTFALL
+//       becomes a borrowed_out ledger row;
+//     - when stock for A is restocked (POST /store or PATCH /store/:id/quantity
+//       with clientId = A), auto-settle: compute A's owed for that part and
+//       insert a "settled" row for min(owed, restocked quantity).
+//   Keep the Store's physical quantity clamped at 0 (it can't be negative).
+//   Only the owed figure is a claim, and it comes from this ledger.
+// ══════════════════════════════════════════════════════════════════════════════
+
+// ── auth headers ──────────────────────────────────────────────────────────────
+// IMPORTANT: never include Content-Type when sending FormData, the browser
+// must set the multipart boundary itself or multer will reject the request.
+const authBearer = () => ({
+  Authorization: `Bearer ${localStorage.getItem("token")}`,
+});
+
+
+// ── safeJson ──────────────────────────────────────────────────────────────────
+// Safely parses a fetch Response as JSON.  If the server returns HTML (e.g. a
+// crash page, a 502 from a proxy, or multer not yet installed) `.json()` would
+// normally throw "JSON.parse: unexpected character at line 1 column 1".
+// This helper swallows that and returns a plain object instead so callers can
+// always do `data.message` without crashing.
+const safeJson = async (res) => {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Server returned non-JSON (HTML error page, plain-text, etc.)
+    // Surface the raw text in development so it's easy to diagnose.
+    console.error("[supply] Non-JSON response from server:", text.slice(0, 300));
+    return { message: "Server returned an unexpected response. Check the backend console." };
+  }
+};
+
+// ── export helpers ────────────────────────────────────────────────────────────
+
+const download = (content, type, ext) => {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `zutrad_supply_${new Date().toISOString().slice(0, 10)}.${ext}`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+// One row per line; consumables have a blank part number (FSR-SUP-035).
+export const exportCSV = (rows) => download(toCsv(exportRecords(rows, displayId)), "text/csv;charset=utf-8;", "csv");
+export const exportJSON = (rows) => download(JSON.stringify(exportRecords(rows, displayId), null, 2), "application/json", "json");
 
 // ── file-type icon resolver ───────────────────────────────────────────────────
 
@@ -92,6 +247,12 @@ const EMPTY_FORM = {
   clientId: "",
   sourceOwnerId: "", // blank means General Stock; otherwise use this client's allocation
   transferNote: "",  // required when the source owner differs from the receiving client
+  partNumber: "",
+  quantity: "",
+  supplyDate: "",
+  clientId: "",
+  takenFromClientId: "", // optional: stock was taken from THIS client's holding
+  transferNote: "",      // required when takenFromClientId is set
 };
 
 // ── main hook ─────────────────────────────────────────────────────────────────
@@ -108,6 +269,14 @@ export const useSupply = () => {
 
   // ── core data ───────────────────────────────────────────────────────────────
   const [rows,        setRows]        = useState([]);
+  const canExport    = canLogSupply && (isAdminOrSuper() || hasPermission("supply:export"));
+  const canDownload  = canLogSupply; // server enforces record scope and clean scan
+  // Taking stock from another client / repaying what is owed
+  const canTransfer  = canRecordTransfers();
+
+  // ── core data ───────────────────────────────────────────────────────────────
+  const [entries,     setEntries]     = useState([]); // whole entries, every status
+  const rows = useMemo(() => historyRows(entries), [entries]); // one row per line
   const [clients,     setClients]     = useState([]); // real clients from GET /clients
   const [loading,     setLoading]     = useState(true);
   const [loadError,   setLoadError]   = useState("");
@@ -119,6 +288,7 @@ export const useSupply = () => {
   const [owedOpen,   setOwedOpen]   = useState(false);
   const [repayDialog, setRepayDialog] = useState({ open: false, item: null, quantity: "", note: "", error: "" });
   const [repaying,   setRepaying]   = useState(false);
+  const [repayDialog, setRepayDialog] = useState({ open: false, item: null });
 
   // ── ui state ────────────────────────────────────────────────────────────────
   const [formOpen, setFormOpen] = useState(false);
@@ -143,6 +313,10 @@ export const useSupply = () => {
   };
 
   const openFormIfAuthorised = () => {
+  // FSR-SUP-018: a correction is a NEW entry linked to a reversed original. `replaceFrom` holds that original.
+  const [replaceFrom, setReplaceFrom] = useState(null);
+  const openFormIfAuthorised = (replacing = null) => {
+    setReplaceFrom(replacing && replacing._id ? replacing : null);
     if (!canLogSupply) {
       showErrorDialog(
         "Access Denied",
@@ -162,6 +336,7 @@ export const useSupply = () => {
       showErrorDialog(
         "Access Denied",
         "Only administrators and superadmins can download attachments."
+        "You do not have access to this attachment."
       );
       return;
     }
@@ -174,6 +349,7 @@ export const useSupply = () => {
 
     if (!storedName) {
       // Legacy entry saved before the file-upload feature was added —
+      // Legacy entry saved before the file-upload feature was added -
       // it only has a display name, no stored file on disk.
       showErrorDialog(
         "File Not Available",
@@ -195,6 +371,7 @@ export const useSupply = () => {
       }
 
       // Success — the response is the raw file binary, not JSON
+      // Success, the response is the raw file binary, not JSON
       const blob = await res.blob();
       const url  = URL.createObjectURL(blob);
       const a    = document.createElement("a");
@@ -212,6 +389,7 @@ export const useSupply = () => {
   // ── filter state ────────────────────────────────────────────────────────────
   const [search,       setSearch]       = useState("");
   const [clientFilter, setClientFilter] = useState("all");
+  const [historyFilters,setHistoryFilters]=useState({itemType:"all",source:"all",status:"all",from:"",to:""});
 
   // ── form state ──────────────────────────────────────────────────────────────
   const [form,        setForm]        = useState(EMPTY_FORM);
@@ -233,6 +411,10 @@ export const useSupply = () => {
       const data = await safeJson(res);
       if (!res.ok) throw new Error(data.message || "Failed to load supply log.");
       setRows(data);
+      const res  = await fetch(`${API_BASE}/supply?status=all`, { headers: authBearer() });
+      const data = await safeJson(res);
+      if (!res.ok) throw new Error(data.message || "Failed to load supply log.");
+      setEntries(data);
     } catch (err) {
       setLoadError(err.message);
       showToast(err.message, "error");
@@ -258,6 +440,10 @@ export const useSupply = () => {
   const fetchOwed = async () => {
     try {
       setOwed(await fetchOwedList());
+  // Aggregated "we owe these clients" list, GET /supply/owed (guide step 4)
+  const fetchOwed = async () => {
+    try {
+      setOwed(await fetchOwedList(true));
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -266,6 +452,63 @@ export const useSupply = () => {
   useEffect(() => {
     fetchRows();
     fetchOwed();
+  // ── withdraw / delete (entries that never posted) ──────────────────────────────
+  const userId = getCurrentUser()?._id;
+  const isMine = (entry) => String(entry?.user?._id ?? entry?.user) === String(userId);
+  const callEntry = async (path, method, body) => {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method, headers: { ...authBearer(), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data.message || "The action failed.");
+    return data;
+  };
+  // The requester takes a pending request back: nothing had been posted, no second Super Admin needed.
+  const withdrawEntry = (entry) => {
+    setConfirmDialog({ open: true, title: "Withdraw this request?", message: `${displayId(entry)} will be withdrawn. Nothing was posted, so no stock changes.` });
+    confirmDialogAction.current = async () => {
+      try {
+        await callEntry(`/supply/${entry._id}/withdraw`, "POST", {});
+        showToast("Request withdrawn.");
+        notifySupplyChanged();
+        refreshAll();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  };
+  // Only rejected or withdrawn entries can be deleted; posted history is reversed, never deleted.
+  const deleteEntry = (entry) => {
+    if (!canDelete) { showErrorDialog("Access Denied", "Only Super Admins can delete entries."); return; }
+    setConfirmDialog({ open: true, title: "Delete this entry?", message: `${displayId(entry)} was never posted. Its request stays in the audit trail. This cannot be undone.` });
+    confirmDialogAction.current = async () => {
+      try {
+        await callEntry(`/supply/${entry._id}`, "DELETE");
+        showToast("Entry deleted.");
+        refreshAll();
+      } catch (err) { showToast(err.message, "error"); }
+    };
+  };
+
+  // How many requests are waiting for approval (everyone sees their own; Super Admins see all)
+  const [pendingCount, setPendingCount] = useState(0);
+  const fetchPending = async () => {
+    try {
+      const res  = await fetch(`${API_BASE}/supply/approvals?status=pending`, { headers: authBearer() });
+      const data = await safeJson(res);
+      if (res.ok && Array.isArray(data)) setPendingCount(data.length);
+    } catch { /* the badge is optional */ }
+  };
+  const refreshAll = async () => { await Promise.all([fetchRows(), fetchOwed(), fetchPending()]); };
+  // called by every workflow dialog after it sent a request
+  const workflowDone = (message) => {
+    showToast(message || "Sent for approval.");
+    notifySupplyChanged();
+    refreshAll();
+  };
+
+  useEffect(() => {
+    fetchRows();
+    fetchOwed();
+    fetchPending();
     fetchClients();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -273,6 +516,11 @@ export const useSupply = () => {
   // ── derived stats ─────────────────────────────────────────────────────────
   const totalQty      = rows.reduce((acc, r) => acc + (Number(r.quantity) || 0), 0);
   const uniqueClients = new Set(rows.map((r) => r.client?.id ?? r.client?._id)).size;
+  const postedRows    = rows.filter((r) => r.status === "posted");
+  const postedCount=new Set(postedRows.map(r=>r.entryId)).size;
+  const unitsByType=postedRows.reduce((a,r)=>({...a,[r.itemType??"part"]:(a[r.itemType??"part"]??0)+Number(r.quantity||0)}),{});
+  const totalQty      = postedRows.reduce((acc, r) => acc + (Number(r.quantity) || 0), 0);
+  const uniqueClients = new Set(postedRows.map((r) => r.client?.id ?? r.client?._id)).size;
   const totalOwed     = owed.reduce((acc, o) => acc + (Number(o.owed) || 0), 0);
 
   // ── filtered rows ─────────────────────────────────────────────────────────
@@ -283,6 +531,14 @@ export const useSupply = () => {
         !q ||
         r.goodsSupplied?.toLowerCase().includes(q) ||
         r.storeItem?.stockCode?.toLowerCase().includes(q) ||
+      const date=String(r.entry?.supplyDateKey||r.supplyDate||"").slice(0,10);
+      if(historyFilters.from&&date<historyFilters.from||historyFilters.to&&date>historyFilters.to)return false;
+      if(["itemType","source","status"].some(k=>historyFilters[k]!=="all"&&historyFilters[k]!==r[k==="source"?"sourceKind":k]))return false;
+      const matchSearch =
+        !q ||
+        r.goodsSupplied?.toLowerCase().includes(q) ||
+        r.stockCode?.toLowerCase().includes(q) || r.sourceMachineSerial?.toLowerCase().includes(q) || r.takenFrom?.companyName?.toLowerCase().includes(q) ||
+        r.partNumber?.toLowerCase().includes(q) ||
         r.serialNumber?.toLowerCase().includes(q) ||
         r.client?.companyName?.toLowerCase().includes(q) ||
         (r.user ? `${r.user.firstName} ${r.user.surname}` : "").toLowerCase().includes(q);
@@ -291,6 +547,7 @@ export const useSupply = () => {
       return matchSearch && matchClient;
     });
   }, [rows, search, clientFilter]);
+  }, [rows, search, clientFilter,historyFilters]);
 
   // ── form handlers ─────────────────────────────────────────────────────────
 
@@ -306,6 +563,12 @@ export const useSupply = () => {
         next.transferNote = "";
       }
       if (name === "sourceOwnerId" && (!value || String(value) === String(prev.clientId))) next.transferNote = "";
+      // The client receiving the goods can't also be the one taken from
+      if (name === "clientId" && String(value) === String(prev.takenFromClientId)) {
+        next.takenFromClientId = "";
+        next.transferNote = "";
+      }
+      if (name === "takenFromClientId" && !value) next.transferNote = "";
       return next;
     });
   };
@@ -392,6 +655,8 @@ export const useSupply = () => {
   };
 
   const handleCancelForm = () => {
+  const handleCancelForm = () => {
+    setReplaceFrom(null);
     setFormOpen(false);
     resetForm();
   };
@@ -466,6 +731,8 @@ export const useSupply = () => {
 
   // ── repaying what is owed ─────────────────────────────────────────────────
   // POST /supply/owed/repay { clientId, serialNumber, quantity, note }
+  // ── repaying what is owed ─────────────────────────────────────────────────
+  // POST /supply/owed/repay { clientId, partNumber, quantity, note } (guide step 5)
   const openRepay = (item) => {
     if (!canTransfer) {
       showErrorDialog("Access Denied", "Only administrators and superadmins can record repayments.");
@@ -506,6 +773,11 @@ export const useSupply = () => {
     } finally {
       setRepaying(false);
     }
+    setRepayDialog({ open: true, item });
+  };
+
+  const closeRepay = () => {
+    setRepayDialog({ open: false, item: null });
   };
 
   // ── clear filters ─────────────────────────────────────────────────────────
@@ -530,12 +802,25 @@ export const useSupply = () => {
     }
     exportJSON(filteredRows);
   };
+    setClientFilter("all");setHistoryFilters({itemType:"all",source:"all",status:"all",from:"",to:""});
+  };
+
+  // ── gated export handlers, admin/superadmin only ─────────────────────────
+  const exportServer=async(format)=>{try{const query=new URLSearchParams({...historyFilters,search,recipient:clientFilter,format});const res=await fetch(`${API_BASE}/supply/export?${query}`,{headers:authBearer()});if(!res.ok)throw new Error((await safeJson(res)).message??"Export denied.");const u=URL.createObjectURL(await res.blob()),link=document.createElement("a");link.href=u;link.download=`supply-history.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}catch(e){showErrorDialog("Export failed",e.message);}};
+  const handleExportCSV=()=>exportServer("csv");
+  const handleExportJSON=()=>exportServer("json");
 
   // ── exposed API ───────────────────────────────────────────────────────────
   return {
     // data
     rows,
     filteredRows,
+    entries,
+    filteredRows,
+    replaceFrom,
+    withdrawEntry,
+    deleteEntry,
+    isMine,
     selectedIds,
     setSelectedIds,
     loading,
@@ -544,6 +829,7 @@ export const useSupply = () => {
 
     // stats
     totalQty,
+    totalQty, postedCount, unitsByType,
     uniqueClients,
 
     // filters
@@ -551,6 +837,7 @@ export const useSupply = () => {
     setSearch,
     clientFilter,
     setClientFilter,
+    setClientFilter,historyFilters,setHistoryFilters,
     clearFilters,
 
     // form
@@ -570,6 +857,9 @@ export const useSupply = () => {
     // delete
     handleDelete,
     handleBulkDelete,
+    handleCancelForm,
+
+    // delete
     confirmDialog,
     closeConfirmDialog,
     submitConfirmDialog,
@@ -587,6 +877,10 @@ export const useSupply = () => {
     // toast
     toast,
     closeToast,
+    showToast,
+    pendingCount,
+    refreshAll,
+    workflowDone,
 
     // error / access-denied dialog
     errorDialog,
@@ -603,6 +897,8 @@ export const useSupply = () => {
     closeRepay,
     changeRepay,
     confirmRepay,
+    openRepay,
+    closeRepay,
     canTransfer,
 
     // preview mode flag
@@ -613,4 +909,5 @@ export const useSupply = () => {
     canExport,
     canDownload,
   };
+};
 };

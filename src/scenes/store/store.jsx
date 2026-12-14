@@ -142,6 +142,9 @@ const buildColumns = ({
   },
   { field: "assignedMachineText", headerName: "Assigned Machine", flex: 0.9, sortable: false,
     renderCell: ({ row }) => row.assignedMachineText || <span style={{ color: colors.grey[600] }}>—</span> },
+  { field: "partNumber", headerName: "Part Number", flex: 1 },
+  { field: "itemType", headerName: "Type", width: 110, valueGetter: (params) => (params.row.itemType === "consumable" ? "Consumable" : "Part") },
+  { field: "machinePart", headerName: "Description", flex: 1.5 },
   {
     field: "clientName",
     headerName: "Owner Allocation",
@@ -165,6 +168,35 @@ const buildColumns = ({
         <Typography color={low ? colors.redAccent[400] : colors.grey[100]} fontWeight={low ? "700" : "400"}>{row.quantity}</Typography>
         {low && <><WarningAmberIcon fontSize="inherit" sx={{ color: colors.redAccent[400] }} aria-hidden /><Typography fontSize="11px" color={colors.redAccent[400]}>{row.lowStockLabel}</Typography></>}
       </Box>;
+      const low = row.quantity <= (row.lowStockThreshold??LOW_STOCK_THRESHOLD);
+      return (
+        <Box display="flex" alignItems="center" gap="6px">
+          <IconButton
+            size="small"
+            onClick={() => adjustQuantity(row.id, -1)}
+            disabled={row.quantity <= 0}
+            sx={{ color: colors.redAccent[400], p: "2px" }}
+          >
+            <RemoveIcon fontSize="small" />
+          </IconButton>
+          <Typography
+            color={low ? colors.redAccent[400] : colors.grey[100]}
+            fontWeight={low ? "700" : "400"}
+            minWidth="28px"
+            textAlign="center"
+          >
+            {row.quantity}
+            {low && " ⚠"}
+          </Typography>
+          <IconButton
+            size="small"
+            onClick={() => adjustQuantity(row.id, 1)}
+            sx={{ color: colors.greenAccent[400], p: "2px" }}
+          >
+            <AddIcon fontSize="small" />
+          </IconButton>
+        </Box>
+      );
     },
   },
   {
@@ -185,6 +217,13 @@ const buildColumns = ({
             size="small"
             onClick={canSettle ? () => openSettle(row.serialNumber, row.machinePart, null) : undefined}
             sx={{ backgroundColor: colors.redAccent[800], color: colors.redAccent[200], fontSize: "11px", cursor: canSettle ? "pointer" : "default", "& .MuiChip-icon": { color: colors.redAccent[300], fontSize: "14px" } }}
+            sx={{
+              backgroundColor: colors.redAccent[800],
+              color: colors.redAccent[200],
+              fontSize: "11px",
+              cursor: canSettle ? "pointer" : "default",
+              "& .MuiChip-icon": { color: colors.redAccent[300], fontSize: "14px" },
+            }}
           />
         </Tooltip>
       );
@@ -444,6 +483,39 @@ const StorePage = () => {
           split={`Parts ${summary.Part?.lowStockAllocations ?? 0} · Consumables ${summary.Consumable?.lowStockAllocations ?? 0}`} />
         <SummaryCard icon={<SwapHorizOutlinedIcon fontSize="inherit" />} label="Units Owed to Clients" value={summary.total?.owedUnits ?? totalOwed} accent={(summary.total?.owedUnits ?? totalOwed) > 0 ? "#c0392b" : colors.grey[500]} colors={colors} onClick={toggleOwedOnly} active={owedOnly}
           split={`Parts ${summary.Part?.owedUnits ?? 0} · Consumables ${summary.Consumable?.owedUnits ?? 0}`} />
+      <Box display="flex" gap="14px" flexWrap="wrap" mb="20px" mt="16px">
+        <SummaryCard
+          icon={<Inventory2Icon fontSize="inherit" />}
+          label="Total Parts"
+          value={summary.totalParts}
+          accent={colors.grey[300]}
+          colors={colors}
+        />
+        <SummaryCard
+          icon={<LayersIcon fontSize="inherit" />}
+          label="Total Quantity on Hand"
+          value={summary.totalQuantity}
+          accent={colors.blueAccent[400]}
+          colors={colors}
+        />
+        <SummaryCard
+          icon={<WarningAmberIcon fontSize="inherit" />}
+          label="Low Stock (item-type threshold)"
+          value={summary.lowStockCount}
+          accent="#c0392b"
+          colors={colors}
+          onClick={toggleLowStockOnly}
+          active={lowStockOnly}
+        />
+        <SummaryCard
+          icon={<SwapHorizOutlinedIcon fontSize="inherit" />}
+          label="Units Owed to Clients"
+          value={totalOwed}
+          accent={totalOwed > 0 ? "#c0392b" : colors.grey[500]}
+          colors={colors}
+          onClick={toggleOwedOnly}
+          active={owedOnly}
+        />
       </Box>
       <Typography variant="caption" display="block" mb="16px" sx={{ color: colors.grey[400] }}>
         Cards count all {list.total.toLocaleString()} matching record{list.total === 1 ? "" : "s"}, not only the current page. Units on hand are available stock; {summary.total?.assignedUnits ?? 0} more unit(s) are assigned to machines.
@@ -538,6 +610,25 @@ const StorePage = () => {
             )}
             <TextField variant="filled" label="Description *" name="machinePart" value={form.machinePart} onChange={handleFormChange} fullWidth />
             <TextField variant="filled" label="Opening Quantity *" name="quantity" type="number" inputProps={{ min: 0, step: 1 }} value={form.quantity} onChange={handleFormChange} fullWidth />
+            <TextField variant="filled" label="Serial Number" name="serialNumber" value={form.serialNumber} onChange={handleFormChange} fullWidth />
+            <TextField select variant="filled" label="Item type" name="itemType" value={form.itemType} onChange={handleFormChange} fullWidth>
+              <MenuItem value="part">Part</MenuItem>
+              <MenuItem value="consumable">Consumable</MenuItem>
+            </TextField>
+            {form.itemType !== "consumable" && (
+              <TextField variant="filled" label="Part Number" name="partNumber" value={form.partNumber} onChange={handleFormChange} fullWidth />
+            )}
+            <TextField variant="filled" label="Description" name="machinePart" value={form.machinePart} onChange={handleFormChange} fullWidth />
+            <TextField
+              variant="filled"
+              label="Quantity"
+              name="quantity"
+              type="number"
+              inputProps={{ min: 0 }}
+              value={form.quantity}
+              onChange={handleFormChange}
+              fullWidth
+            />
             <TextField
               select
               variant="filled"
