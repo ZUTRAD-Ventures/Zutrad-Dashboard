@@ -30,6 +30,11 @@
     "build": "react-scripts build",
     "test:source": "node --test tests/phase1.test.cjs"
   },
+  "eslintConfig": {
+    "extends": [
+      "react-app"
+    ]
+  },
   "browserslist": {
     "production": [
       ">0.2%",
