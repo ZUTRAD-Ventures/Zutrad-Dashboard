@@ -11,9 +11,9 @@
 // both light and dark mode without new theme tokens.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
+  Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
   TextField, Typography, useTheme,
 } from "@mui/material";
 import { alpha } from "@mui/material/styles";
@@ -21,6 +21,7 @@ import AttachFileOutlinedIcon from "@mui/icons-material/AttachFileOutlined";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import { tokens } from "../../theme";
 import { readableColors } from "../schedule/schedule.a11y";
+import { createTransfer, sharedTransfer, canCancel, PHASE, formatBytes, formatDuration } from "../../utils/uploadTransfer";
 
 // visually hidden but read by screen readers (live-region text)
 export const visuallyHidden = {
@@ -242,7 +243,7 @@ export const DialogFrame = ({ open = true, onClose, busy, title, subtitle, icon,
         </Box>
       </DialogTitle>
       <DialogContent sx={contentSx}>
-        <Box display="flex" flexDirection="column" gap="16px">{children}</Box>
+        <Box display="flex" flexDirection="column" gap="16px">{children}<SharedUploadStatus clearOnMount /></Box>
       </DialogContent>
       {actions && <DialogActions sx={actionsSx}>{actions}</DialogActions>}
     </Dialog>
@@ -370,4 +371,66 @@ export const SecondaryButton = ({ children, sx, ...props }) => {
 export const LinkButton = ({ children, sx, ...props }) => {
   const { a11y, ui } = useKit();
   return <Button size="small" sx={{ ...btnGhost(a11y, ui), ...sx }} {...props}>{children}</Button>;
+};
+
+/* NFSR-SUP-006: one transfer holder per dialog. Pass `transfer` to the api call; render <UploadStatus {...} />. */
+export const useTransfer = (shared = sharedTransfer) => {
+  const transfer = useMemo(() => shared ?? createTransfer(), [shared]);
+  const [state, setState] = useState(transfer.getState());
+  useEffect(() => transfer.subscribe(setState), [transfer]);
+  return { transfer, state };
+};
+
+/* Progress, speed, time left and Cancel while files are being sent; a separate "security scan" step afterwards. */
+export const UploadStatus = ({ transfer, state }) => {
+  const { colors, a11y, ui } = useKit();
+  const { phase } = state;
+  if (phase === PHASE.IDLE || phase === PHASE.DONE) return null;
+  const sending = phase === PHASE.UPLOADING;
+  const scanning = phase === PHASE.SCANNING;
+  const noun = state.fileCount === 1 ? "1 file" : `${state.fileCount} files`;
+  const speed = state.bytesPerSec > 0 ? ` · ${formatBytes(state.bytesPerSec)}/s` : "";
+  const left = sending && state.etaSec != null ? ` · about ${formatDuration(state.etaSec)} left` : "";
+  const step = (label, status, color) => (
+    <Typography fontSize="12px" fontWeight={600} color={color} sx={{ display: "flex", gap: "6px", alignItems: "center" }}>{label}: <span style={{ fontWeight: 400 }}>{status}</span></Typography>
+  );
+  return (
+    <Box data-testid="upload-status" sx={{ border: `1px solid ${ui.lineStrong}`, borderRadius: "8px", p: "12px 14px", backgroundColor: ui.wash }}>
+      <Box role="status" aria-live="polite" sx={visuallyHidden}>
+        {sending ? `Uploading ${noun}, ${state.percent} percent.` : scanning ? "Upload complete. Scanning files." : phase === PHASE.CANCELLED ? "Upload cancelled." : "Upload failed."}
+      </Box>
+      <Box display="flex" justifyContent="space-between" alignItems="center" gap="12px" flexWrap="wrap">
+        <Box display="flex" gap="22px" flexWrap="wrap">
+          {step("1. Upload", sending ? `${state.percent}%` : scanning ? "complete" : phase === PHASE.CANCELLED ? "cancelled" : "failed", colors.grey[100])}
+          {step("2. Security scan", scanning ? "checking file types and scanning for malware…" : sending ? "starts when the upload finishes" : "not started", a11y.muted)}
+        </Box>
+        {sending && canCancel(state) && (
+          <Button size="small" variant="outlined" onClick={() => transfer.cancel()} sx={{ textTransform: "none", color: colors.grey[100], borderColor: ui.lineStrong, "&:hover": { borderColor: colors.grey[100] } }}>Cancel upload</Button>
+        )}
+      </Box>
+      {(sending || scanning) && (
+        <>
+          <LinearProgress
+            variant={scanning ? "indeterminate" : "determinate"} value={state.percent}
+            aria-label={scanning ? "Security scan in progress" : "Upload progress"}
+            sx={{ mt: "10px", height: 6, borderRadius: 3, backgroundColor: alpha(colors.greenAccent[500], 0.25), "& .MuiLinearProgress-bar": { backgroundColor: colors.greenAccent[500] } }}
+          />
+          <Typography fontSize="12px" color={a11y.muted} mt="6px" sx={NUMERIC}>
+            {sending ? `${noun} · ${formatBytes(state.loaded)} of ${formatBytes(state.total)}${speed}${left}` : "This step is separate from the upload and may take a little longer for large files. It cannot be cancelled once the upload has finished."}
+          </Typography>
+        </>
+      )}
+    </Box>
+  );
+};
+
+/* Status for the page-wide shared transfer. Any dialog that sends files shows it; stale results are cleared when a dialog opens. */
+export const SharedUploadStatus = ({ clearOnMount = false }) => {
+  const { transfer, state } = useTransfer();
+  useEffect(() => {
+    if (!clearOnMount) return undefined;
+    transfer.reset();
+    return () => transfer.reset();
+  }, [transfer, clearOnMount]);
+  return <UploadStatus transfer={transfer} state={state} />;
 };

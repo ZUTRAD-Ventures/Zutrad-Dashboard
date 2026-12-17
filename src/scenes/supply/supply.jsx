@@ -74,7 +74,7 @@ import {
 } from "./supply.workflow";
 import {
   visuallyHidden, NUMERIC, makeUi, calm, btnBase, btnNeutral, btnGhost, btnPositiveOutline,
-  btnDangerOutline, StatCard, Meta, Tag, Panel, statusLook,
+  btnDangerOutline, StatCard, Meta, Tag, Panel, statusLook, SharedUploadStatus,
 } from "./supply.ui";
 
 const STATUS_TABS = [["all", "All posted history"], ["posted", "Posted"], ["reversed", "Reversed"], ["unposted", "Requests (unposted)"]];
@@ -1050,6 +1050,7 @@ const SupplyPage = () => {
                   <Stack direction="row" gap="8px"><Button disabled={recoveryReason.trim().length<3} onClick={()=>manage(()=>supplyCall(`/supply/${detail._id}/evidence-hold`,"PUT",{hold:true,reason:recoveryReason}))}>Place evidence hold</Button><Button disabled={recoveryReason.trim().length<3} onClick={()=>manage(()=>supplyCall(`/supply/${detail._id}/evidence-hold`,"PUT",{hold:false,reason:recoveryReason}))}>Release evidence hold</Button></Stack>
                 </>}
               </Box>}
+              <Box mt="16px"><SharedUploadStatus clearOnMount /></Box>
               {attachmentError && <Alert severity="error" sx={{ mt: "16px", fontSize: "13px" }}>{attachmentError}</Alert>}
             </DialogContent>
             <DialogActions sx={{ ...actionsSx, justifyContent: "space-between" }}>
