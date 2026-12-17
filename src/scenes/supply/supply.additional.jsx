@@ -19,10 +19,11 @@ import {
   useKit, DialogFrame, Field, Notice, SectionHeading, Block, FileDrop, CancelButton, PrimaryButton,
   SecondaryButton, LinkButton, Tag, statusLook, NUMERIC,
 } from './supply.ui';
+import {sendRequest,sharedTransfer} from '../../utils/uploadTransfer';
 
 const token=()=>({Authorization:`Bearer ${localStorage.getItem('token')}`});
 export async function supplyCall(path,method='GET',body){
-  const res=await fetch(`${API_BASE}${path}`,{method,headers:body instanceof FormData||body===undefined?token():{...token(),'Content-Type':'application/json'},body:body===undefined||body instanceof FormData?body:JSON.stringify(body)});
+  const res=await sendRequest(`${API_BASE}${path}`,{method,headers:body instanceof FormData||body===undefined?token():{...token(),'Content-Type':'application/json'},body:body===undefined||body instanceof FormData?body:JSON.stringify(body),transfer:sharedTransfer}); // NFSR-SUP-006: progress + cancel when files are sent
   const data=await res.json();if(!res.ok)throw new Error(data.message??'Request failed.');return data;
 }
 const fd=(fields,files)=>{const d=new FormData();Object.entries(fields).forEach(([k,v])=>d.append(k,typeof v==='string'?v:JSON.stringify(v)));files.forEach(f=>d.append('files',f));return d;};

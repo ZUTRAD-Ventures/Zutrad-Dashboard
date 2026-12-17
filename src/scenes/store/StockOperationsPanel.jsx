@@ -8,6 +8,13 @@ const authHeaders = () => ({
   "Content-Type": "application/json",
   Authorization: `Bearer ${localStorage.getItem("token")}`,
 });
+const RESPONSE_TIMEOUT_MS = 15000; // the server's own budget for a decision is 15 s (NFSR-STO-006)
+const OUTCOME_TEXT = {
+  pending_review: "Request submitted. It is waiting for review; no stock has changed yet.",
+  committed: "Approved. The stock change is saved and the movements are posted.",
+  rejected: "Rejected. No stock was changed.",
+  failed: "Failed. Nothing was saved.",
+};
 const safeJson = async (response) => {
   const text = await response.text();
   try { return JSON.parse(text); }
@@ -71,26 +78,35 @@ const StockOperationsPanel = ({ open, onClose, onPendingCount, inventory = [], c
       && row.client?.isActive !== false)
     : [];
 
+  // NFSR-STO-006: the screen reports the server's explicit outcome (pending_review, committed,
+  // rejected, failed) and only AFTER the server answered, so it never shows success before commit.
+  // If no answer arrives in time the result is "unconfirmed", not "failed": the change may have committed.
   const submit = async (url, method, payload, successMessage, refresh = true) => {
     setBusy(true);
     setNotice({ severity: "", message: "" });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), RESPONSE_TIMEOUT_MS);
     try {
       const response = await fetch(`${API_BASE}${url}`, {
         method,
         headers: authHeaders(),
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
       const data = await safeJson(response);
-      if (!response.ok) throw new Error(data.message || "The operation could not be completed.");
+      if (!response.ok) throw new Error(`${OUTCOME_TEXT.failed} ${data.message || "The operation could not be completed."}`);
       if (refresh) {
         await Promise.all([reloadItems?.(), loadRequests()]);
       }
-      setNotice({ severity: "success", message: successMessage });
+      const outcome = data?.outcome;
+      setNotice({ severity: outcome === "pending_review" ? "info" : "success", message: OUTCOME_TEXT[outcome] || successMessage });
       return data;
     } catch (error) {
-      setNotice({ severity: "error", message: error.message });
+      if (error.name === "AbortError") setNotice({ severity: "warning", message: "No confirmation was received. The change may or may not have been saved: check the request list before trying again." });
+      else setNotice({ severity: "error", message: error.message });
       return null;
     } finally {
+      clearTimeout(timer);
       setBusy(false);
     }
   };

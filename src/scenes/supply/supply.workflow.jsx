@@ -33,7 +33,8 @@ import {
   SecondaryButton, LinkButton, Meta, Tag, statusLook, btnDangerOutline, btnPositive, NUMERIC, calm,
 } from "./supply.ui";
 import { isSuperAdmin, isAdminOrSuper } from "../../utils/auth";
-import { ITEM_TYPES, newLine, itemsOfType, itemLabel, itemTypeOf, hasPartNumber, lineProblems, lineErrorMap, MAX_LINES } from "./supply.lines";
+import { sendRequest, sharedTransfer } from "../../utils/uploadTransfer";
+import { ITEM_TYPES, newLine, nextLine, formatElapsed, itemsOfType, itemLabel, itemTypeOf, hasPartNumber, lineProblems, lineErrorMap, MAX_LINES } from "./supply.lines";
 
 // Africa/Lagos is the business day for supply dates (FSR-SUP-003).
 export const lagosToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Lagos" });
@@ -42,10 +43,12 @@ export const BACKDATE_FREE_DAYS = 30;
 
 const bearer = () => ({ Authorization: `Bearer ${localStorage.getItem("token")}` });
 const call = async (path, { method = "GET", body } = {}) => {
-  const res = await fetch(`${API_BASE}${path}`, {
+  // Requests that carry files report progress / allow cancel (NFSR-SUP-006); the rest are plain fetch().
+  const res = await sendRequest(`${API_BASE}${path}`, {
     method,
     headers: body instanceof FormData || body === undefined ? bearer() : { ...bearer(), "Content-Type": "application/json" },
     body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
+    transfer: sharedTransfer,
   });
   const text = await res.text();
   let data = {};
@@ -136,10 +139,12 @@ export const SupplyRequestDialog = ({ open, onClose, clients, onSubmitted, repla
   const [files, setFiles] = useState([]);
   const [sources, setSources] = useState([]);
   const idem = useRef(newKey());
+  const openedAt = useRef(0);
+  const [focusKey, setFocusKey] = useState(null);
 
   useEffect(() => {
     if (!open) return;
-    idem.current = newKey();
+    idem.current = newKey(); openedAt.current = Date.now(); setFocusKey(null);
     setError(""); setLineErrors({}); setBackdateReason(""); setFiles([]);
     if (replaceFrom) {
       // prefilled from the reversed original; the Super Admin can change anything before sending
@@ -185,7 +190,9 @@ export const SupplyRequestDialog = ({ open, onClose, clients, onSubmitted, repla
         clientId, supplyDate, lines: payload, backdateReason: needsEvidence ? backdateReason.trim() : undefined,
         idempotencyKey: idem.current, ...(replaceFrom ? { replacesId: replaceFrom._id } : {}),
       }, files);
-      onSubmitted(r.message);
+      // NFSR-SUP-021 study mode only: append the elapsed time to the confirmation
+      const study = localStorage.getItem("zutradStudy") === "1" ? ` Study timer: ${formatElapsed(Date.now() - openedAt.current)} for ${lines.length} line(s), ${files.length} attachment(s).` : "";
+      onSubmitted(`${r.message ?? ""}${study}`);
       onClose();
     } catch (e) {
       if (e.lineErrors?.length) setLineErrors(lineErrorMap(e.lineErrors)); // each failing line shows its own error
@@ -277,7 +284,7 @@ export const SupplyRequestDialog = ({ open, onClose, clients, onSubmitted, repla
               )}
 
               <Field label="Search serial, description or stock code" value={l.search ?? ""} sx={span(1)} onChange={e => setLine(l.key, { search: e.target.value })} />
-              <Field select label={itemLabelText} value={l.storeItemId} sx={span(3)}
+              <Field select label={itemLabelText} value={l.storeItemId} sx={span(3)} autoFocus={l.key === focusKey}
                 onChange={(e) => setLine(l.key, { storeItemId: e.target.value, transferNote: "" })}>
                 {options.filter(p => p.id === l.storeItemId || [p.serialNumber, p.goodsSupplied, p.stockCode, p.partNumber].some(v => String(v ?? "").toLowerCase().includes(String(l.search ?? "").toLowerCase()))).map((p) => <MenuItem key={p.id} value={p.id}>{itemLabel(p)}</MenuItem>)}
               </Field>
@@ -323,7 +330,7 @@ export const SupplyRequestDialog = ({ open, onClose, clients, onSubmitted, repla
       })}
 
       <Box>
-        <SecondaryButton startIcon={<AddOutlinedIcon />} onClick={() => setLines((ls) => [...ls, newLine()])} disabled={lines.length >= MAX_LINES}>
+        <SecondaryButton startIcon={<AddOutlinedIcon />} onClick={() => { const nl = nextLine(lines); setFocusKey(nl.key); setLines((ls) => [...ls, nl]); }} disabled={lines.length >= MAX_LINES}>
           Add line ({lines.length}/{MAX_LINES})
         </SecondaryButton>
       </Box>

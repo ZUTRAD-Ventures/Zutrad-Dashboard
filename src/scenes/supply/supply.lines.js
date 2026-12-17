@@ -16,6 +16,16 @@ export const newLine = (values = {}) => ({
   key: ++nextKey, itemType: DEFAULT_ITEM_TYPE, storeItemId: "", quantity: "", transferNote: "", sourceKind: "general_stock", machineId: "", impactAssessment: "", ...values,
 });
 
+// NFSR-SUP-021: a new line starts like the previous one (item type, source, machine), so a five-line entry from one
+// source needs no repeated dropdown changes. Quantity and item are always chosen again.
+export const nextLine = (lines = []) => {
+  const p = lines[lines.length - 1];
+  return newLine(p ? { itemType: itemTypeOf(p.itemType), sourceKind: p.sourceKind, machineId: p.machineId ?? "" } : {});
+};
+
+// Opt-in stopwatch for the NFSR-SUP-021 user study (localStorage.zutradStudy = "1"); never shown otherwise.
+export const formatElapsed = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)} min ${s % 60} s`; };
+
 // The selector for one line lists only items of the chosen type (FSR-SUP-031).
 export const itemsOfType = (items, type) => items.filter((i) => itemTypeOf(i.itemType) === type);
 
